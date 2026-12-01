@@ -17,6 +17,7 @@
 
 package org.killbill.billing.plugin.adyen.core;
 
+import com.adyen.enums.Environment;
 import java.util.Map;
 import java.util.Properties;
 
@@ -148,7 +149,7 @@ public class AdyenConfigProperties {
    * that case no call to Adyen can be made.
    */
   public boolean isLiveEndpointUrlPrefixMissing() {
-    return "LIVE".equals(getEnviroment()) && getLiveEndpointUrlPrefix() == null;
+    return Environment.LIVE.name().equals(getEnviroment()) && getLiveEndpointUrlPrefix() == null;
   }
 
   private String getClient(String envKey, String defaultValue) {
