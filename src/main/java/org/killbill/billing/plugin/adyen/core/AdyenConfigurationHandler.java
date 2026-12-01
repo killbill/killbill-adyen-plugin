@@ -17,9 +17,13 @@
 
 package org.killbill.billing.plugin.adyen.core;
 
+import jakarta.annotation.Nullable;
 import java.util.Properties;
+import java.util.UUID;
 import org.killbill.billing.osgi.libs.killbill.OSGIKillbillAPI;
 import org.killbill.billing.plugin.api.notification.PluginTenantConfigurableConfigurationHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * When per-tenant config changes are made, the plugin automatically gets notified (and prints a log
@@ -41,6 +45,8 @@ import org.killbill.billing.plugin.api.notification.PluginTenantConfigurableConf
 public class AdyenConfigurationHandler
     extends PluginTenantConfigurableConfigurationHandler<AdyenConfigProperties> {
 
+  private static final Logger logger = LoggerFactory.getLogger(AdyenConfigurationHandler.class);
+
   private final String region;
 
   public AdyenConfigurationHandler(
@@ -52,5 +58,30 @@ public class AdyenConfigurationHandler
   @Override
   protected AdyenConfigProperties createConfigurable(final Properties properties) {
     return new AdyenConfigProperties(properties, region);
+  }
+
+  /**
+   * Runs when a tenant configuration is first loaded and every time it is uploaded, so a LIVE
+   * configuration without the live endpoint URL prefix is reported right away rather than on the
+   * first payment. The tenant configuration is read again for this check, which only happens on
+   * those (infrequent) events.
+   */
+  @Override
+  protected void configure(@Nullable final UUID kbTenantId) {
+    super.configure(kbTenantId);
+    final Properties properties = getTenantConfigurationAsProperties(kbTenantId);
+    if (properties != null) {
+      warnIfLiveEndpointUrlPrefixMissing(createConfigurable(properties), "tenant " + kbTenantId);
+    }
+  }
+
+  void warnIfLiveEndpointUrlPrefixMissing(
+      final AdyenConfigProperties adyenConfigProperties, final String configurationSource) {
+    if (adyenConfigProperties.isLiveEndpointUrlPrefixMissing()) {
+      logger.warn(
+          "Adyen configuration for {}: {}",
+          configurationSource,
+          AdyenConfigProperties.LIVE_ENDPOINT_URL_PREFIX_MISSING);
+    }
   }
 }

@@ -68,6 +68,7 @@ public class TestAdyenSDKClientImpl {
 
   @Test(groups = "fast")
   public void testBuildClientTest() {
+    Assert.assertFalse(configProperties("TEST", null).isLiveEndpointUrlPrefixMissing());
     final Client client = AdyenSDKClientImpl.buildClient(configProperties("TEST", null));
     Assert.assertEquals(client.getConfig().getEnvironment(), Environment.TEST);
     Assert.assertEquals(
@@ -76,6 +77,8 @@ public class TestAdyenSDKClientImpl {
 
   @Test(groups = "fast")
   public void testBuildClientLiveWithPrefix() {
+    Assert.assertFalse(
+        configProperties("LIVE", "1797a841fbb37ca7-AdyenDemo").isLiveEndpointUrlPrefixMissing());
     final Client client =
         AdyenSDKClientImpl.buildClient(configProperties("LIVE", " 1797a841fbb37ca7-AdyenDemo "));
     Assert.assertEquals(client.getConfig().getEnvironment(), Environment.LIVE);
@@ -90,6 +93,8 @@ public class TestAdyenSDKClientImpl {
       throw new SkipException(
           AdyenConfigProperties.ADYEN_LIVE_ENDPOINT_URL_PREFIX + " is set in the environment");
     }
+    Assert.assertTrue(configProperties("LIVE", null).isLiveEndpointUrlPrefixMissing());
+    Assert.assertTrue(configProperties("LIVE", "  ").isLiveEndpointUrlPrefixMissing());
     Assert.expectThrows(
         IllegalStateException.class,
         () -> AdyenSDKClientImpl.buildClient(configProperties("LIVE", null)));

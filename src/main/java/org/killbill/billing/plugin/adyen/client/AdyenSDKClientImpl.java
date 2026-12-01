@@ -56,14 +56,10 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
     final Environment environment = Environment.valueOf(adyenConfigProperties.getEnviroment());
     if (Environment.LIVE.equals(environment)) {
       final String liveEndpointUrlPrefix = adyenConfigProperties.getLiveEndpointUrlPrefix();
-      if (liveEndpointUrlPrefix == null || liveEndpointUrlPrefix.trim().isEmpty()) {
-        throw new IllegalStateException(
-            "The Adyen LIVE environment requires a live endpoint URL prefix: set"
-                + " org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix"
-                + " (or the ADYEN_LIVE_ENDPOINT_URL_PREFIX environment variable)");
+      if (liveEndpointUrlPrefix == null) {
+        throw new IllegalStateException(AdyenConfigProperties.LIVE_ENDPOINT_URL_PREFIX_MISSING);
       }
-      return new Client(
-          adyenConfigProperties.getApiKey(), environment, liveEndpointUrlPrefix.trim());
+      return new Client(adyenConfigProperties.getApiKey(), environment, liveEndpointUrlPrefix);
     }
     return new Client(adyenConfigProperties.getApiKey(), environment);
   }

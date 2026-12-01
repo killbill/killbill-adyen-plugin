@@ -33,6 +33,10 @@ public class AdyenConfigProperties {
   public static final String ADYEN_KB_USERNAME = "ADYEN_KB_USERNAME";
   public static final String ADYEN_KB_PASSWORD = "ADYEN_KB_PASSWORD";
   public static final String ADYEN_LIVE_ENDPOINT_URL_PREFIX = "ADYEN_LIVE_ENDPOINT_URL_PREFIX";
+  public static final String LIVE_ENDPOINT_URL_PREFIX_MISSING =
+      "The Adyen LIVE environment requires a live endpoint URL prefix: set"
+          + " org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix"
+          + " (or the ADYEN_LIVE_ENDPOINT_URL_PREFIX environment variable)";
 
   private final String region;
 
@@ -129,12 +133,22 @@ public class AdyenConfigProperties {
     return enviroment;
   }
 
+  /** Returns the trimmed live endpoint URL prefix, or null when it is not set (or blank). */
   public String getLiveEndpointUrlPrefix() {
-    if (liveEndpointUrlPrefix == null || liveEndpointUrlPrefix.isEmpty()) {
-      return getClient(ADYEN_LIVE_ENDPOINT_URL_PREFIX, null);
+    String prefix = liveEndpointUrlPrefix;
+    if (prefix == null || prefix.trim().isEmpty()) {
+      prefix = getClient(ADYEN_LIVE_ENDPOINT_URL_PREFIX, null);
     }
 
-    return liveEndpointUrlPrefix;
+    return prefix == null || prefix.trim().isEmpty() ? null : prefix.trim();
+  }
+
+  /**
+   * Returns true when the LIVE environment is configured without a live endpoint URL prefix: in
+   * that case no call to Adyen can be made.
+   */
+  public boolean isLiveEndpointUrlPrefixMissing() {
+    return "LIVE".equals(getEnviroment()) && getLiveEndpointUrlPrefix() == null;
   }
 
   private String getClient(String envKey, String defaultValue) {
