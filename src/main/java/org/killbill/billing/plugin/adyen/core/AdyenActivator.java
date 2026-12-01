@@ -60,6 +60,8 @@ public class AdyenActivator extends KillbillActivatorBase {
     final AdyenConfigProperties globalConfiguration =
         adyenConfigurationHandler.createConfigurable(configProperties.getProperties());
     adyenConfigurationHandler.setDefaultConfigurable(globalConfiguration);
+    adyenConfigurationHandler.warnIfLiveEndpointUrlPrefixMissing(
+        globalConfiguration, "the global configuration");
 
     // As an example, this plugin registers a PaymentPluginApi (this could be changed to any other
     // plugin api)
