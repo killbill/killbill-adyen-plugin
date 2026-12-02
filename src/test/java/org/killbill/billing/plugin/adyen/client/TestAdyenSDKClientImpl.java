@@ -19,6 +19,8 @@ package org.killbill.billing.plugin.adyen.client;
 import com.adyen.Client;
 import com.adyen.enums.Environment;
 import com.adyen.model.Amount;
+import com.adyen.model.checkout.CreateCheckoutSessionRequest;
+import com.adyen.model.checkout.PaymentsRequest;
 import java.math.BigDecimal;
 import java.util.Properties;
 import org.killbill.billing.catalog.api.Currency;
@@ -101,6 +103,159 @@ public class TestAdyenSDKClientImpl {
     Assert.expectThrows(
         IllegalStateException.class,
         () -> AdyenSDKClientImpl.buildClient(configProperties("LIVE", "  ")));
+  }
+
+  @Test(groups = "fast")
+  public void testRecurringProcessingModelDefault() {
+    skipIfRecurringProcessingModelEnvironmentVariableSet();
+    final AdyenConfigProperties config = recurringConfigProperties(null);
+    Assert.assertEquals(config.getRecurringProcessingModel(), "Subscription");
+    Assert.assertFalse(config.isRecurringProcessingModelInvalid());
+    Assert.assertFalse(recurringConfigProperties("  ").isRecurringProcessingModelInvalid());
+
+    final PaymentsRequest purchase = purchaseRequest(config);
+    Assert.assertEquals(
+        purchase.getRecurringProcessingModel(),
+        PaymentsRequest.RecurringProcessingModelEnum.SUBSCRIPTION);
+    Assert.assertEquals(
+        purchase.getShopperInteraction(), PaymentsRequest.ShopperInteractionEnum.CONTAUTH);
+
+    final CreateCheckoutSessionRequest session = sessionRequest(config, true);
+    Assert.assertEquals(
+        session.getRecurringProcessingModel(),
+        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.SUBSCRIPTION);
+    Assert.assertEquals(
+        session.getShopperInteraction(),
+        CreateCheckoutSessionRequest.ShopperInteractionEnum.ECOMMERCE);
+    Assert.assertEquals(session.getStorePaymentMethod(), Boolean.TRUE);
+  }
+
+  @Test(groups = "fast")
+  public void testRecurringProcessingModelConfigured() {
+    final AdyenConfigProperties unscheduled = recurringConfigProperties("UnscheduledCardOnFile");
+    Assert.assertEquals(
+        purchaseRequest(unscheduled).getRecurringProcessingModel(),
+        PaymentsRequest.RecurringProcessingModelEnum.UNSCHEDULED_CARD_ON_FILE);
+    Assert.assertEquals(
+        sessionRequest(unscheduled, true).getRecurringProcessingModel(),
+        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.UNSCHEDULEDCARDONFILE);
+
+    // Matched ignoring case and surrounding spaces
+    final AdyenConfigProperties cardOnFile = recurringConfigProperties(" cardonfile ");
+    Assert.assertEquals(cardOnFile.getRecurringProcessingModel(), "CardOnFile");
+    Assert.assertEquals(
+        purchaseRequest(cardOnFile).getRecurringProcessingModel(),
+        PaymentsRequest.RecurringProcessingModelEnum.CARD_ON_FILE);
+    Assert.assertEquals(
+        purchaseRequest(cardOnFile).getShopperInteraction(),
+        PaymentsRequest.ShopperInteractionEnum.CONTAUTH);
+    Assert.assertEquals(
+        sessionRequest(cardOnFile, true).getRecurringProcessingModel(),
+        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.CARDONFILE);
+  }
+
+  @Test(groups = "fast")
+  public void testRecurringProcessingModelInvalid() {
+    final AdyenConfigProperties config = recurringConfigProperties("Monthly");
+    Assert.assertNull(config.getRecurringProcessingModel());
+    Assert.assertTrue(config.isRecurringProcessingModelInvalid());
+    Assert.expectThrows(IllegalStateException.class, () -> purchaseRequest(config));
+    Assert.expectThrows(IllegalStateException.class, () -> sessionRequest(config, true));
+
+    // A one-time payment does not store a token, so the model is not used
+    final CreateCheckoutSessionRequest session = sessionRequest(config, false);
+    Assert.assertNull(session.getRecurringProcessingModel());
+    Assert.assertNull(session.getStorePaymentMethod());
+  }
+
+  @Test(groups = "fast")
+  public void testRecurringProcessingModelOfThePayment() {
+    // The model passed for the payment wins over the tenant setting
+    final AdyenConfigProperties config = recurringConfigProperties("Subscription");
+    Assert.assertEquals(
+        purchaseRequest(config, "UnscheduledCardOnFile").getRecurringProcessingModel(),
+        PaymentsRequest.RecurringProcessingModelEnum.UNSCHEDULED_CARD_ON_FILE);
+    Assert.assertEquals(
+        sessionRequest(config, true, "unscheduledcardonfile").getRecurringProcessingModel(),
+        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.UNSCHEDULEDCARDONFILE);
+
+    // ... also when the tenant setting is not supported
+    final AdyenConfigProperties invalidConfig = recurringConfigProperties("Monthly");
+    Assert.assertEquals(
+        purchaseRequest(invalidConfig, "Subscription").getRecurringProcessingModel(),
+        PaymentsRequest.RecurringProcessingModelEnum.SUBSCRIPTION);
+
+    Assert.expectThrows(IllegalArgumentException.class, () -> purchaseRequest(config, "Weekly"));
+  }
+
+  @Test(groups = "fast")
+  public void testToRecurringProcessingModel() {
+    Assert.assertEquals(
+        AdyenConfigProperties.toRecurringProcessingModel("Subscription"), "Subscription");
+    Assert.assertEquals(
+        AdyenConfigProperties.toRecurringProcessingModel(" unscheduledcardonfile "),
+        "UnscheduledCardOnFile");
+    Assert.assertEquals(
+        AdyenConfigProperties.toRecurringProcessingModel("CARDONFILE"), "CardOnFile");
+    Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel("Monthly"));
+    Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel(""));
+    Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel(null));
+  }
+
+  private static void skipIfRecurringProcessingModelEnvironmentVariableSet() {
+    if (System.getenv(AdyenConfigProperties.ADYEN_RECURRING_PROCESSING_MODEL) != null) {
+      throw new SkipException(
+          AdyenConfigProperties.ADYEN_RECURRING_PROCESSING_MODEL + " is set in the environment");
+    }
+  }
+
+  private static PaymentsRequest purchaseRequest(final AdyenConfigProperties config) {
+    return purchaseRequest(config, null);
+  }
+
+  private static PaymentsRequest purchaseRequest(
+      final AdyenConfigProperties config, final String recurringProcessingModel) {
+    return AdyenSDKClientImpl.buildPurchaseRequest(
+        config,
+        Currency.CHF,
+        new BigDecimal("10.00"),
+        "kb-transaction-id",
+        "kb-account-id",
+        "stored-token",
+        recurringProcessingModel);
+  }
+
+  private static CreateCheckoutSessionRequest sessionRequest(
+      final AdyenConfigProperties config, final boolean isRecurrent) {
+    return sessionRequest(config, isRecurrent, null);
+  }
+
+  private static CreateCheckoutSessionRequest sessionRequest(
+      final AdyenConfigProperties config,
+      final boolean isRecurrent,
+      final String recurringProcessingModel) {
+    return AdyenSDKClientImpl.buildCheckoutSessionRequest(
+        config,
+        Currency.CHF,
+        new BigDecimal("10.00"),
+        "kb-transaction-id",
+        "kb-account-id",
+        isRecurrent,
+        recurringProcessingModel);
+  }
+
+  private static AdyenConfigProperties recurringConfigProperties(
+      final String recurringProcessingModel) {
+    final Properties properties = new Properties();
+    properties.setProperty("org.killbill.billing.plugin.adyen.apiKey", "test_api_key");
+    properties.setProperty("org.killbill.billing.plugin.adyen.merchantAccount", "TestMerchant");
+    properties.setProperty("org.killbill.billing.plugin.adyen.returnUrl", "https://example.com");
+    properties.setProperty("org.killbill.billing.plugin.adyen.captureDelayHours", "0");
+    if (recurringProcessingModel != null) {
+      properties.setProperty(
+          "org.killbill.billing.plugin.adyen.recurringProcessingModel", recurringProcessingModel);
+    }
+    return new AdyenConfigProperties(properties, "CH");
   }
 
   private static AdyenConfigProperties configProperties(

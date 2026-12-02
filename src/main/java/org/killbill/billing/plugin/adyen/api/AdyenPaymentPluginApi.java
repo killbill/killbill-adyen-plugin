@@ -49,6 +49,7 @@ import org.killbill.billing.plugin.adyen.api.exceptions.PaymentMethodException;
 import org.killbill.billing.plugin.adyen.client.GatewayProcessor;
 import org.killbill.billing.plugin.adyen.client.GatewayProcessorFactory;
 import org.killbill.billing.plugin.adyen.core.AdyenActivator;
+import org.killbill.billing.plugin.adyen.core.AdyenConfigProperties;
 import org.killbill.billing.plugin.adyen.core.AdyenConfigurationHandler;
 import org.killbill.billing.plugin.adyen.dao.AdyenDao;
 import org.killbill.billing.plugin.adyen.dao.gen.tables.AdyenPaymentMethods;
@@ -80,6 +81,14 @@ public class AdyenPaymentPluginApi
   // the merchant's own Adyen /sessions call), passed as plugin properties on addPaymentMethod.
   public static final String RECURRING_DETAIL_REFERENCE = "recurringDetailReference";
   public static final String SHOPPER_REFERENCE = "shopperReference";
+  // Optional plugin property on a payment call: the Adyen recurringProcessingModel for this payment
+  // only, instead of the tenant setting
+  public static final String RECURRING_PROCESSING_MODEL = "recurringProcessingModel";
+  // Values accepted for that plugin property. These payments are sent with ContAuth (started
+  // without the shopper), so CardOnFile (started by the shopper) is only allowed in the tenant
+  // setting, to keep the behaviour of earlier versions
+  private static final List<String> RECURRING_PROCESSING_MODEL_OVERRIDES =
+      List.of("Subscription", "UnscheduledCardOnFile");
   protected static final ObjectMapper objectMapper = new ObjectMapper();
   private final AdyenConfigurationHandler adyenConfigurationHandler;
   private final AdyenDao adyenDao;
@@ -317,6 +326,7 @@ public class AdyenPaymentPluginApi
       throws PaymentPluginApiException {
     logger.info("Purchase Payment for account {}", kbAccountId);
     final Map<String, String> mergedProperties = PluginProperties.toStringMap(properties);
+    final String recurringProcessingModel = getRecurringProcessingModelOverride(mergedProperties);
     AdyenPaymentMethodsRecord paymentMethodRecord = null;
     try {
       paymentMethodRecord = this.adyenDao.getPaymentMethod(kbPaymentMethodId.toString());
@@ -340,6 +350,7 @@ public class AdyenPaymentPluginApi
     input.setKbTransactionId(kbTransactionId.toString());
     input.setCurrency(currency);
     input.setKbAccountId(kbAccountId.toString());
+    input.setRecurringProcessingModel(recurringProcessingModel);
     List<PluginProperty> formFields = new ArrayList<>();
     ProcessorOutputDTO outputDTO = null;
     if (mergedProperties.get(IS_CHECKOUT) != null
@@ -391,6 +402,32 @@ public class AdyenPaymentPluginApi
         DateTime.now(),
         DateTime.now(),
         formFields);
+  }
+
+  /**
+   * Returns the recurringProcessingModel passed as plugin property for this payment (which
+   * overrides the tenant setting), or null when it is not passed.
+   */
+  @VisibleForTesting
+  static String getRecurringProcessingModelOverride(final Map<String, String> properties)
+      throws PaymentPluginApiException {
+    final String value = properties.get(RECURRING_PROCESSING_MODEL);
+    if (value == null || value.trim().isEmpty()) {
+      return null;
+    }
+
+    final String model = AdyenConfigProperties.toRecurringProcessingModel(value);
+    if (model == null || !RECURRING_PROCESSING_MODEL_OVERRIDES.contains(model)) {
+      throw new PaymentPluginApiException(
+          INTERNAL,
+          "Invalid plugin property "
+              + RECURRING_PROCESSING_MODEL
+              + "="
+              + value
+              + ": use one of "
+              + RECURRING_PROCESSING_MODEL_OVERRIDES);
+    }
+    return model;
   }
 
   @Override

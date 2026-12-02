@@ -62,16 +62,18 @@ public class AdyenConfigurationHandler
 
   /**
    * Runs when a tenant configuration is first loaded and every time it is uploaded, so a LIVE
-   * configuration without the live endpoint URL prefix is reported right away rather than on the
-   * first payment. The tenant configuration is read again for this check, which only happens on
-   * those (infrequent) events.
+   * configuration without the live endpoint URL prefix, or an unsupported recurring processing
+   * model, is reported right away rather than on the first payment. The tenant configuration is
+   * read again for these checks, which only happen on those (infrequent) events.
    */
   @Override
   protected void configure(@Nullable final UUID kbTenantId) {
     super.configure(kbTenantId);
     final Properties properties = getTenantConfigurationAsProperties(kbTenantId);
     if (properties != null) {
-      warnIfLiveEndpointUrlPrefixMissing(createConfigurable(properties), "tenant " + kbTenantId);
+      final AdyenConfigProperties adyenConfigProperties = createConfigurable(properties);
+      warnIfLiveEndpointUrlPrefixMissing(adyenConfigProperties, "tenant " + kbTenantId);
+      warnIfRecurringProcessingModelInvalid(adyenConfigProperties, "tenant " + kbTenantId);
     }
   }
 
@@ -82,6 +84,16 @@ public class AdyenConfigurationHandler
           "Adyen configuration for {}: {}",
           configurationSource,
           AdyenConfigProperties.LIVE_ENDPOINT_URL_PREFIX_MISSING);
+    }
+  }
+
+  void warnIfRecurringProcessingModelInvalid(
+      final AdyenConfigProperties adyenConfigProperties, final String configurationSource) {
+    if (adyenConfigProperties.isRecurringProcessingModelInvalid()) {
+      logger.warn(
+          "Adyen configuration for {}: {}",
+          configurationSource,
+          AdyenConfigProperties.RECURRING_PROCESSING_MODEL_INVALID);
     }
   }
 }

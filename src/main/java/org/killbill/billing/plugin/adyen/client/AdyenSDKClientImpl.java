@@ -70,9 +70,34 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
       BigDecimal kbAmount,
       String kbTransactionId,
       String kbAccountId,
-      boolean isRecurrent)
+      boolean isRecurrent,
+      String recurringProcessingModel)
       throws IOException, ApiException {
 
+    return checkout.sessions(
+        buildCheckoutSessionRequest(
+            adyenConfigProperties,
+            currency,
+            kbAmount,
+            kbTransactionId,
+            kbAccountId,
+            isRecurrent,
+            recurringProcessingModel));
+  }
+
+  /**
+   * Builds the /sessions request. When the payment method is stored (recurring), the token is
+   * created for the given recurring processing model (the tenant setting when null), with the
+   * shopper present (Ecommerce).
+   */
+  static CreateCheckoutSessionRequest buildCheckoutSessionRequest(
+      final AdyenConfigProperties adyenConfigProperties,
+      final Currency currency,
+      final BigDecimal kbAmount,
+      final String kbTransactionId,
+      final String kbAccountId,
+      final boolean isRecurrent,
+      final String recurringProcessingModel) {
     Amount amount = toAdyenAmount(currency, kbAmount);
     CreateCheckoutSessionRequest checkoutSession = new CreateCheckoutSessionRequest();
     checkoutSession.merchantAccount(adyenConfigProperties.getMerchantAccount());
@@ -85,12 +110,14 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
         Integer.valueOf(adyenConfigProperties.getCaptureDelayHours()));
     checkoutSession.setShopperReference(kbAccountId);
     if (isRecurrent) {
-      checkoutSession.setRecurringProcessingModel(RecurringProcessingModelEnum.CARDONFILE);
+      checkoutSession.setRecurringProcessingModel(
+          RecurringProcessingModelEnum.fromValue(
+              resolveRecurringProcessingModel(adyenConfigProperties, recurringProcessingModel)));
       checkoutSession.shopperInteraction(ShopperInteractionEnum.ECOMMERCE);
       checkoutSession.storePaymentMethod(true);
     }
 
-    return checkout.sessions(checkoutSession);
+    return checkoutSession;
   }
 
   @Override
@@ -123,8 +150,33 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
       BigDecimal kbAmount,
       String transactionId,
       String kbAccountId,
-      String recurringDetailReference)
+      String recurringDetailReference,
+      String recurringProcessingModel)
       throws IOException, ApiException {
+    return checkout.payments(
+        buildPurchaseRequest(
+            adyenConfigProperties,
+            currency,
+            kbAmount,
+            transactionId,
+            kbAccountId,
+            recurringDetailReference,
+            recurringProcessingModel));
+  }
+
+  /**
+   * Builds the /payments request for a payment with a stored token, started by Kill Bill without
+   * the shopper (ContAuth), with the given recurring processing model (the tenant setting when
+   * null).
+   */
+  static PaymentsRequest buildPurchaseRequest(
+      final AdyenConfigProperties adyenConfigProperties,
+      final Currency currency,
+      final BigDecimal kbAmount,
+      final String transactionId,
+      final String kbAccountId,
+      final String recurringDetailReference,
+      final String recurringProcessingModel) {
     PaymentsRequest paymentsRequest = new PaymentsRequest();
     Amount amount = toAdyenAmount(currency, kbAmount);
     paymentsRequest.setAmount(amount);
@@ -135,13 +187,48 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
     paymentsRequest.setMerchantAccount(adyenConfigProperties.getMerchantAccount());
     paymentsRequest.setShopperInteraction(PaymentsRequest.ShopperInteractionEnum.CONTAUTH);
     paymentsRequest.setRecurringProcessingModel(
-        PaymentsRequest.RecurringProcessingModelEnum.CARD_ON_FILE);
+        toPaymentsRecurringProcessingModel(
+            resolveRecurringProcessingModel(adyenConfigProperties, recurringProcessingModel)));
     paymentsRequest.addOneClickData(recurringDetailReference, null);
 
     paymentsRequest.setCaptureDelayHours(
         Integer.valueOf(adyenConfigProperties.getCaptureDelayHours()));
 
-    return checkout.payments(paymentsRequest);
+    return paymentsRequest;
+  }
+
+  /** Returns the model passed for this payment when there is one, the tenant setting otherwise. */
+  private static String resolveRecurringProcessingModel(
+      final AdyenConfigProperties adyenConfigProperties, final String paymentModel) {
+    if (paymentModel != null) {
+      final String model = AdyenConfigProperties.toRecurringProcessingModel(paymentModel);
+      if (model == null) {
+        throw new IllegalArgumentException(
+            "Invalid recurringProcessingModel '"
+                + paymentModel
+                + "': use one of "
+                + AdyenConfigProperties.SUPPORTED_RECURRING_PROCESSING_MODELS);
+      }
+      return model;
+    }
+
+    final String model = adyenConfigProperties.getRecurringProcessingModel();
+    if (model == null) {
+      throw new IllegalStateException(AdyenConfigProperties.RECURRING_PROCESSING_MODEL_INVALID);
+    }
+    return model;
+  }
+
+  private static PaymentsRequest.RecurringProcessingModelEnum toPaymentsRecurringProcessingModel(
+      final String model) {
+    // PaymentsRequest.RecurringProcessingModelEnum has no fromValue in this SDK version
+    for (final PaymentsRequest.RecurringProcessingModelEnum value :
+        PaymentsRequest.RecurringProcessingModelEnum.values()) {
+      if (value.toString().equals(model)) {
+        return value;
+      }
+    }
+    throw new IllegalStateException(AdyenConfigProperties.RECURRING_PROCESSING_MODEL_INVALID);
   }
 
   /**

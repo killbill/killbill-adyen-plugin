@@ -56,7 +56,8 @@ public class AdyenProcessorImpl implements GatewayProcessor {
               input.getAmount(),
               input.getKbTransactionId(),
               input.getKbAccountId(),
-              input.getRecurringData());
+              input.getRecurringData(),
+              input.getRecurringProcessingModel());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
       e.printStackTrace();
@@ -85,7 +86,8 @@ public class AdyenProcessorImpl implements GatewayProcessor {
               input.getAmount(),
               input.getKbTransactionId(),
               input.getKbAccountId(),
-              recurring);
+              recurring,
+              input.getRecurringProcessingModel());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
       e.printStackTrace();
