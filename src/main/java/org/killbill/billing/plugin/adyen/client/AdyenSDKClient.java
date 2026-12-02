@@ -27,12 +27,17 @@ import org.killbill.billing.catalog.api.Currency;
 
 public interface AdyenSDKClient {
 
+  /**
+   * Creates a checkout session. When isRecurring is true, the token is stored for the given
+   * recurringProcessingModel, or for the tenant setting when it is null.
+   */
   public CreateCheckoutSessionResponse checkoutsessions(
       Currency currency,
       BigDecimal kbAmount,
       String transactionId,
       String kbAccountId,
-      boolean isRecurring)
+      boolean isRecurring,
+      String recurringProcessingModel)
       throws IOException, ApiException;
 
   public PaymentReversalResource reversal(String transactionId, String paymentPspReference)
@@ -42,11 +47,16 @@ public interface AdyenSDKClient {
       Currency currency, BigDecimal kbAmount, String transactionId, String paymentPspReference)
       throws IOException, ApiException;
 
+  /**
+   * Makes a payment with a stored token, with the given recurringProcessingModel, or with the
+   * tenant setting when it is null.
+   */
   public PaymentsResponse purchase(
       Currency currency,
       BigDecimal kbAmount,
       String transactionId,
       String kbAccountId,
-      String recurringDetailReference)
+      String recurringDetailReference,
+      String recurringProcessingModel)
       throws IOException, ApiException;
 }

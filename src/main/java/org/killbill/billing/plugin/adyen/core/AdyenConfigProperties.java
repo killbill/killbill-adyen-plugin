@@ -18,6 +18,7 @@
 package org.killbill.billing.plugin.adyen.core;
 
 import com.adyen.enums.Environment;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -38,6 +39,21 @@ public class AdyenConfigProperties {
       "The Adyen LIVE environment requires a live endpoint URL prefix: set"
           + " org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix"
           + " (or the ADYEN_LIVE_ENDPOINT_URL_PREFIX environment variable)";
+  public static final String ADYEN_RECURRING_PROCESSING_MODEL = "ADYEN_RECURRING_PROCESSING_MODEL";
+
+  /** Adyen recurringProcessingModel values supported for payments with a stored token. */
+  private static final List<String> RECURRING_PROCESSING_MODELS =
+      List.of("Subscription", "UnscheduledCardOnFile", "CardOnFile");
+
+  /** The supported recurringProcessingModel values, for error messages. */
+  public static final String SUPPORTED_RECURRING_PROCESSING_MODELS =
+      RECURRING_PROCESSING_MODELS.toString();
+
+  public static final String DEFAULT_RECURRING_PROCESSING_MODEL = "Subscription";
+  public static final String RECURRING_PROCESSING_MODEL_INVALID =
+      "Invalid org.killbill.billing.plugin.adyen.recurringProcessingModel"
+          + " (or ADYEN_RECURRING_PROCESSING_MODEL environment variable): use one of "
+          + SUPPORTED_RECURRING_PROCESSING_MODELS;
 
   private final String region;
 
@@ -48,6 +64,7 @@ public class AdyenConfigProperties {
   private String captureDelayHours;
   private String enviroment;
   private String liveEndpointUrlPrefix;
+  private String recurringProcessingModel;
 
   private String username;
 
@@ -63,6 +80,8 @@ public class AdyenConfigProperties {
     this.captureDelayHours = properties.getProperty(PROPERTY_PREFIX + "captureDelayHours");
     this.enviroment = properties.getProperty(PROPERTY_PREFIX + "enviroment");
     this.liveEndpointUrlPrefix = properties.getProperty(PROPERTY_PREFIX + "liveEndpointUrlPrefix");
+    this.recurringProcessingModel =
+        properties.getProperty(PROPERTY_PREFIX + "recurringProcessingModel");
     this.username = properties.getProperty(PROPERTY_PREFIX + "username");
     this.password = properties.getProperty(PROPERTY_PREFIX + "password");
   }
@@ -150,6 +169,46 @@ public class AdyenConfigProperties {
    */
   public boolean isLiveEndpointUrlPrefixMissing() {
     return Environment.LIVE.name().equals(getEnviroment()) && getLiveEndpointUrlPrefix() == null;
+  }
+
+  /**
+   * Returns the Adyen recurringProcessingModel used when a token is stored and for payments with
+   * a stored token: Subscription, UnscheduledCardOnFile or CardOnFile (the configured value is
+   * matched ignoring case), {@link #DEFAULT_RECURRING_PROCESSING_MODEL} when it is not set, or
+   * null when the configured value is not supported.
+   */
+  public String getRecurringProcessingModel() {
+    String model = recurringProcessingModel;
+    if (model == null || model.trim().isEmpty()) {
+      model = getClient(ADYEN_RECURRING_PROCESSING_MODEL, null);
+    }
+    if (model == null || model.trim().isEmpty()) {
+      return DEFAULT_RECURRING_PROCESSING_MODEL;
+    }
+
+    return toRecurringProcessingModel(model);
+  }
+
+  /**
+   * Returns the supported recurringProcessingModel matching the given value (ignoring case and
+   * surrounding spaces), or null when the value is null or not supported.
+   */
+  public static String toRecurringProcessingModel(final String value) {
+    if (value == null) {
+      return null;
+    }
+
+    for (final String supportedModel : RECURRING_PROCESSING_MODELS) {
+      if (supportedModel.equalsIgnoreCase(value.trim())) {
+        return supportedModel;
+      }
+    }
+    return null;
+  }
+
+  /** Returns true when the configured recurringProcessingModel is not a supported value. */
+  public boolean isRecurringProcessingModelInvalid() {
+    return getRecurringProcessingModel() == null;
   }
 
   private String getClient(String envKey, String defaultValue) {

@@ -29,6 +29,8 @@ In 0.11.x, the Java EE `javax` namespace is replaced by the `jakarta` namespace.
 
 **Breaking change in 0.12.0:** `/plugins/adyen-plugin/checkout` now takes the `amount` in the account currency (e.g. `20.00` for CHF 20.00), like all Kill Bill APIs. Earlier versions documented it in minor units (e.g. `2000` for CHF 20.00); if your integration sends minor units, update it before upgrading, otherwise payments are charged 100 times the intended amount (1000 times for currencies with 3 decimals, such as KWD). Amounts with a scale other than 2 (e.g. `10` or `10.5`) are now also converted correctly for purchases and refunds.
 
+**Change in 0.12.0:** payments with a stored token are sent to Adyen with `recurringProcessingModel=Subscription` by default (earlier versions always sent `CardOnFile`), and new tokens are stored for the same model. To keep the previous behaviour, set `org.killbill.billing.plugin.adyen.recurringProcessingModel=CardOnFile` (see the configuration below).
+
 
 ## Requirements
 
@@ -95,6 +97,7 @@ Where:
 * captureDelayHours: desired capture delay in hours after authorisation, between 0 and 168
 * enviroment (spelled this way in the property name): environment to use. Possible values are `TEST`/`LIVE`. The default value is `TEST`
 * liveEndpointUrlPrefix: required when `enviroment=LIVE`, ignored for `TEST`. Your merchant-specific live endpoint prefix, shown in the Adyen Customer Area under **Developers** > **API URLs** (for example `1797a841fbb37ca7-AdyenDemo`, without `https://` or `-checkout-live.adyenpayments.com`). It can also be set with the `ADYEN_LIVE_ENDPOINT_URL_PREFIX` environment variable. The plugin then calls `https://<prefix>-checkout-live.adyenpayments.com/checkout`. If it is missing, a warning naming the tenant is logged when the configuration is loaded or uploaded, and LIVE calls fail with an error asking for it
+* recurringProcessingModel: optional. The Adyen `recurringProcessingModel` sent when a payment method is stored (with `shopperInteraction=Ecommerce`, as the shopper is present) and for later payments with the stored token (with `shopperInteraction=ContAuth`, as Kill Bill starts them without the shopper). Possible values are `Subscription` (payments on a fixed schedule, for a fixed or variable amount, such as invoices charged on each billing cycle), `UnscheduledCardOnFile` (payments on a non-fixed schedule, such as automatic top-ups) and `CardOnFile` (payments started by the shopper with the stored details). The default value is `Subscription`. It can also be set with the `ADYEN_RECURRING_PROCESSING_MODEL` environment variable, and overridden for a single payment (see [Recurring processing model of a single payment](#recurring-processing-model-of-a-single-payment)). An unsupported value is logged as a warning naming the tenant when the configuration is loaded or uploaded, and storing a payment method or paying with a stored token then fails with an error listing the supported values
 * username / password: a Kill Bill user login (for example `admin` / `password`). The `/checkout` servlet uses these to authenticate against Kill Bill when it creates the first payment. They are not the webhook Basic Authentication credentials from step 4b; the plugin does not check those
 
 For the LIVE environment, set `enviroment` to `LIVE`, use your LIVE API key, merchant account and HMAC key, and add the live endpoint URL prefix:
@@ -103,6 +106,24 @@ For the LIVE environment, set `enviroment` to `LIVE`, use your LIVE API key, mer
 org.killbill.billing.plugin.adyen.enviroment=LIVE
 org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix=1797a841fbb37ca7-AdyenDemo
 ```
+
+### Recurring processing model of a single payment
+
+A payment made through an API call can use a different `recurringProcessingModel` than the tenant setting, with the `recurringProcessingModel` plugin property (same values, matched ignoring case). For example, a one-off charge with a stored token on a tenant set to `Subscription`:
+
+```
+curl -v \
+     -X POST \
+     -u admin:password \
+     -H 'X-Killbill-ApiKey: bob' \
+     -H 'X-Killbill-ApiSecret: lazar' \
+     -H 'X-Killbill-CreatedBy: admin' \
+     -H 'Content-Type: application/json' \
+     -d '{"transactionType":"PURCHASE","amount":"10.00","currency":"CHF"}' \
+     "http://127.0.0.1:8080/1.0/kb/accounts/<ACCOUNT_ID>/payments?paymentMethodId=<PAYMENT_METHOD_ID>&pluginProperty=recurringProcessingModel%3DUnscheduledCardOnFile"
+```
+
+The override only applies to payments made through an API call. Invoices that Kill Bill pays automatically always use the tenant setting. An unsupported value fails the payment with an error listing the supported values.
 
 ## Payment status after an Adyen notification
 

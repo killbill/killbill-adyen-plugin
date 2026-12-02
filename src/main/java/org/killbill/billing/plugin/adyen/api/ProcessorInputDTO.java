@@ -61,4 +61,8 @@ public class ProcessorInputDTO {
   private Map<String, String> paymentData;
 
   private Map<String, String> pluginProperties;
+
+  // recurringProcessingModel passed as plugin property for this payment; null to use the tenant
+  // setting
+  private String recurringProcessingModel;
 }

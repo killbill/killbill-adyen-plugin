@@ -62,6 +62,8 @@ public class AdyenActivator extends KillbillActivatorBase {
     adyenConfigurationHandler.setDefaultConfigurable(globalConfiguration);
     adyenConfigurationHandler.warnIfLiveEndpointUrlPrefixMissing(
         globalConfiguration, "the global configuration");
+    adyenConfigurationHandler.warnIfRecurringProcessingModelInvalid(
+        globalConfiguration, "the global configuration");
 
     // As an example, this plugin registers a PaymentPluginApi (this could be changed to any other
     // plugin api)
