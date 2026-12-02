@@ -109,7 +109,15 @@ org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix=1797a841fbb37ca7-AdyenDe
 
 ### Recurring processing model of a single payment
 
-A payment made through an API call can use a different `recurringProcessingModel` than the tenant setting, with the `recurringProcessingModel` plugin property (same values, matched ignoring case). For example, a one-off charge with a stored token on a tenant set to `Subscription`:
+A payment made through an API call can use a different `recurringProcessingModel` than the tenant setting, with the `recurringProcessingModel` plugin property. Accepted values are `Subscription` and `UnscheduledCardOnFile` (matched ignoring case). `CardOnFile` is not accepted here: these payments are sent with `shopperInteraction=ContAuth`, as Kill Bill starts them without the shopper, while `CardOnFile` is for payments started by the shopper. It remains available in the tenant setting only to keep the behaviour of earlier versions.
+
+The plugin property is passed with `pluginProperty=recurringProcessingModel%3D<value>` on these Kill Bill API calls:
+
+* `POST /1.0/kb/accounts/{accountId}/payments`: a payment with the account's stored payment method
+* `POST /1.0/kb/invoices/{invoiceId}/payments`: a payment of one invoice
+* `POST /1.0/kb/accounts/{accountId}/invoicePayments`: a payment of all unpaid invoices of the account
+
+For example, a one-off charge with a stored token on a tenant set to `Subscription`:
 
 ```
 curl -v \
@@ -123,7 +131,7 @@ curl -v \
      "http://127.0.0.1:8080/1.0/kb/accounts/<ACCOUNT_ID>/payments?paymentMethodId=<PAYMENT_METHOD_ID>&pluginProperty=recurringProcessingModel%3DUnscheduledCardOnFile"
 ```
 
-The override only applies to payments made through an API call. Invoices that Kill Bill pays automatically always use the tenant setting. An unsupported value fails the payment with an error listing the supported values.
+The override only applies to payments made through one of these API calls. Invoices that Kill Bill pays automatically always use the tenant setting. An unsupported value (including `CardOnFile`) fails the payment with an error listing the accepted values.
 
 ## Payment status after an Adyen notification
 

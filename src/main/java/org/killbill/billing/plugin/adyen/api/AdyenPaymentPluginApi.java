@@ -84,6 +84,11 @@ public class AdyenPaymentPluginApi
   // Optional plugin property on a payment call: the Adyen recurringProcessingModel for this payment
   // only, instead of the tenant setting
   public static final String RECURRING_PROCESSING_MODEL = "recurringProcessingModel";
+  // Values accepted for that plugin property. These payments are sent with ContAuth (started
+  // without the shopper), so CardOnFile (started by the shopper) is only allowed in the tenant
+  // setting, to keep the behaviour of earlier versions
+  private static final List<String> RECURRING_PROCESSING_MODEL_OVERRIDES =
+      List.of("Subscription", "UnscheduledCardOnFile");
   protected static final ObjectMapper objectMapper = new ObjectMapper();
   private final AdyenConfigurationHandler adyenConfigurationHandler;
   private final AdyenDao adyenDao;
@@ -412,7 +417,7 @@ public class AdyenPaymentPluginApi
     }
 
     final String model = AdyenConfigProperties.toRecurringProcessingModel(value);
-    if (model == null) {
+    if (model == null || !RECURRING_PROCESSING_MODEL_OVERRIDES.contains(model)) {
       throw new PaymentPluginApiException(
           INTERNAL,
           "Invalid plugin property "
@@ -420,7 +425,7 @@ public class AdyenPaymentPluginApi
               + "="
               + value
               + ": use one of "
-              + AdyenConfigProperties.SUPPORTED_RECURRING_PROCESSING_MODELS);
+              + RECURRING_PROCESSING_MODEL_OVERRIDES);
     }
     return model;
   }

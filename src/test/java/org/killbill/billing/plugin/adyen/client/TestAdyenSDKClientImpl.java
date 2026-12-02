@@ -176,8 +176,8 @@ public class TestAdyenSDKClientImpl {
         purchaseRequest(config, "UnscheduledCardOnFile").getRecurringProcessingModel(),
         PaymentsRequest.RecurringProcessingModelEnum.UNSCHEDULED_CARD_ON_FILE);
     Assert.assertEquals(
-        sessionRequest(config, true, "cardonfile").getRecurringProcessingModel(),
-        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.CARDONFILE);
+        sessionRequest(config, true, "unscheduledcardonfile").getRecurringProcessingModel(),
+        CreateCheckoutSessionRequest.RecurringProcessingModelEnum.UNSCHEDULEDCARDONFILE);
 
     // ... also when the tenant setting is not supported
     final AdyenConfigProperties invalidConfig = recurringConfigProperties("Monthly");

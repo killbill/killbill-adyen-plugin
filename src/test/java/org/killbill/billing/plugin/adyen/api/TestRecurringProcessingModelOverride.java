@@ -46,6 +46,13 @@ public class TestRecurringProcessingModelOverride {
     Assert.expectThrows(
         PaymentPluginApiException.class,
         () -> AdyenPaymentPluginApi.getRecurringProcessingModelOverride(properties("Weekly")));
+    // CardOnFile is only allowed in the tenant setting: these payments are sent with ContAuth
+    Assert.expectThrows(
+        PaymentPluginApiException.class,
+        () -> AdyenPaymentPluginApi.getRecurringProcessingModelOverride(properties("CardOnFile")));
+    Assert.expectThrows(
+        PaymentPluginApiException.class,
+        () -> AdyenPaymentPluginApi.getRecurringProcessingModelOverride(properties("cardonfile")));
   }
 
   private static Map<String, String> properties(final String recurringProcessingModel) {
