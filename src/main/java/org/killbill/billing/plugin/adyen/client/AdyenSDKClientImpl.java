@@ -25,6 +25,7 @@ import com.adyen.model.checkout.CreateCheckoutSessionRequest.ShopperInteractionE
 import com.adyen.model.checkout.CreateCheckoutSessionResponse;
 import com.adyen.model.checkout.CreatePaymentRefundRequest;
 import com.adyen.model.checkout.CreatePaymentReversalRequest;
+import com.adyen.model.checkout.DefaultPaymentMethodDetails;
 import com.adyen.model.checkout.PaymentRefundResource;
 import com.adyen.model.checkout.PaymentReversalResource;
 import com.adyen.model.checkout.PaymentsRequest;
@@ -189,7 +190,11 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
     paymentsRequest.setRecurringProcessingModel(
         toPaymentsRecurringProcessingModel(
             resolveRecurringProcessingModel(adyenConfigProperties, recurringProcessingModel)));
-    paymentsRequest.addOneClickData(recurringDetailReference, null);
+    // Send only the stored token: Adyen takes the payment method (card, TWINT, ...) from the
+    // token. addOneClickData would also send type=scheme (card), which Adyen refuses for a token
+    // of another payment method.
+    paymentsRequest.setPaymentMethod(
+        new DefaultPaymentMethodDetails().storedPaymentMethodId(recurringDetailReference));
 
     paymentsRequest.setCaptureDelayHours(
         Integer.valueOf(adyenConfigProperties.getCaptureDelayHours()));
