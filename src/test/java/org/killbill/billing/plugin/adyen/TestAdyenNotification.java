@@ -62,9 +62,17 @@ public class TestAdyenNotification extends TestBase {
   @Test(groups = "integration")
   public void testKillBillTransactionNotFoundIsRetried() throws Exception {
     useHmacKey(HMAC_KEY);
-    final String unknownTransactionId = UUID.randomUUID().toString();
-    assertNotAccepted(
-        process(notification(unknownTransactionId, "PSP0000000000002", HMAC_KEY)), 500);
+    final UUID kbTransactionId = UUID.randomUUID();
+    final String body = notification(kbTransactionId.toString(), "PSP0000000000002", HMAC_KEY);
+    assertNotAccepted(process(body), 500);
+
+    // Once the payment is recorded, the same notification sent again by Adyen is processed
+    addPendingPurchase(kbTransactionId);
+    assertAccepted(process(body));
+    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
+    Assert.assertEquals(
+        dao.getResponseFromMerchantReference(kbTransactionId.toString()).getPspReference(),
+        "PSP0000000000002");
   }
 
   @Test(groups = "integration")
@@ -138,7 +146,10 @@ public class TestAdyenNotification extends TestBase {
   }
 
   private UUID addPendingPurchase() throws Exception {
-    final UUID kbTransactionId = UUID.randomUUID();
+    return addPendingPurchase(UUID.randomUUID());
+  }
+
+  private UUID addPendingPurchase(final UUID kbTransactionId) throws Exception {
     dao.addResponse(
         account.getId(),
         UUID.randomUUID(),
