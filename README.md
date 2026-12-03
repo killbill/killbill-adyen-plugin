@@ -149,6 +149,18 @@ org.killbill.payment.janitor.pending.retries=5m,15m,1h,1d
 
 See the [payment user guide](https://docs.killbill.io/latest/userguide_payment.html) for details.
 
+### Response to Adyen
+
+The HTTP status of the plugin's response tells Adyen whether to send the notification again. Adyen retries a notification that is not accepted for up to 30 days (see [Adyen's webhook troubleshooting](https://docs.adyen.com/development-resources/webhooks/troubleshoot)), so a notification that failed is processed once the problem is fixed:
+
+| Status | Body | When |
+|---|---|---|
+| `200` | `[accepted]` | The notification is processed, or a retry cannot help: the body is not a valid notification, or its `merchantReference` is not a payment made by Kill Bill (it is not a Kill Bill transaction id) |
+| `401` | `[not accepted] invalid HMAC signature` | The HMAC signature is missing or does not match the HMAC key of the tenant (for example after the key was changed in Adyen but not yet in the plugin configuration) |
+| `500` | `[not accepted] notification not processed` | No HMAC key is configured for the tenant or it is not a hexadecimal key, a database or Kill Bill error occurred, or no payment is recorded yet for a `merchantReference` that is a Kill Bill transaction id |
+
+The reason is logged by the plugin. Processing a notification that Adyen sends again is safe.
+
 ## Testing
 
 
