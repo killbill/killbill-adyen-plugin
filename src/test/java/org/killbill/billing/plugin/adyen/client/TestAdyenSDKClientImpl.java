@@ -20,6 +20,7 @@ import com.adyen.Client;
 import com.adyen.enums.Environment;
 import com.adyen.model.Amount;
 import com.adyen.model.checkout.CreateCheckoutSessionRequest;
+import com.adyen.model.checkout.DefaultPaymentMethodDetails;
 import com.adyen.model.checkout.PaymentsRequest;
 import java.math.BigDecimal;
 import java.util.Properties;
@@ -200,6 +201,18 @@ public class TestAdyenSDKClientImpl {
     Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel("Monthly"));
     Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel(""));
     Assert.assertNull(AdyenConfigProperties.toRecurringProcessingModel(null));
+  }
+
+  @Test(groups = "fast")
+  public void testPurchaseRequestSendsOnlyTheStoredToken() {
+    // No payment method type: Adyen takes it from the token, so tokens of non-card payment
+    // methods (e.g. TWINT) are not sent as a card (type=scheme)
+    final PaymentsRequest purchase = purchaseRequest(recurringConfigProperties("Subscription"));
+    Assert.assertTrue(purchase.getPaymentMethod() instanceof DefaultPaymentMethodDetails);
+    final DefaultPaymentMethodDetails paymentMethod =
+        (DefaultPaymentMethodDetails) purchase.getPaymentMethod();
+    Assert.assertEquals(paymentMethod.getStoredPaymentMethodId(), "stored-token");
+    Assert.assertNull(paymentMethod.getType());
   }
 
   private static void skipIfRecurringProcessingModelEnvironmentVariableSet() {
