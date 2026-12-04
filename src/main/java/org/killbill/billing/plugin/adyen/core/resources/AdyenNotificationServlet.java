@@ -26,6 +26,7 @@ import org.jooby.mvc.Body;
 import org.jooby.mvc.POST;
 import org.jooby.mvc.Path;
 import org.killbill.billing.osgi.libs.killbill.OSGIKillbillClock;
+import org.killbill.billing.payment.plugin.api.GatewayNotification;
 import org.killbill.billing.payment.plugin.api.PaymentPluginApiException;
 import org.killbill.billing.plugin.adyen.api.AdyenPaymentPluginApi;
 import org.killbill.billing.plugin.adyen.core.AdyenActivator;
@@ -60,6 +61,10 @@ public class AdyenNotificationServlet extends PluginHealthcheck {
             UUID.randomUUID());
     logger.info("start result of notificate");
 
-    return Results.ok(adyenPaymentPluginApi.processNotification(body, null, context).getEntity());
+    // The plugin chooses the status: anything other than 200 makes Adyen send the notification
+    // again (see AdyenPaymentPluginApi#processNotification)
+    final GatewayNotification gatewayNotification =
+        adyenPaymentPluginApi.processNotification(body, null, context);
+    return Results.with(gatewayNotification.getEntity(), gatewayNotification.getStatus());
   }
 }

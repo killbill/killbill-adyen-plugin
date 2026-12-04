@@ -18,6 +18,7 @@ package org.killbill.billing.plugin.adyen.api;
 
 import static org.killbill.billing.plugin.adyen.core.resources.AdyenCheckoutService.IS_CHECKOUT;
 
+import com.adyen.constants.ApiConstants;
 import com.adyen.model.notification.NotificationRequest;
 import com.adyen.model.notification.NotificationRequestItem;
 import com.adyen.notification.NotificationHandler;
@@ -25,12 +26,15 @@ import com.adyen.util.HMACValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import java.math.BigDecimal;
+import java.net.HttpURLConnection;
+import java.security.SignatureException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.joda.time.DateTime;
 import org.killbill.billing.catalog.api.Currency;
 import org.killbill.billing.osgi.libs.killbill.OSGIConfigPropertiesService;
@@ -76,6 +80,11 @@ public class AdyenPaymentPluginApi
   public static final String INTERNAL = "INTERNAL";
   public static final String SESSION_DATA = "sessionData";
   public static final String RECURRING_DATA = "recurring.recurringDetailReference";
+  // Response that tells Adyen the notification is accepted (not sent again)
+  public static final String NOTIFICATION_ACCEPTED = "[accepted]";
+  private static final Pattern KILL_BILL_TRANSACTION_ID =
+      Pattern.compile(
+          "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
   public static final String ENABLE_RECURRING = "enableRecurring";
   // Token and shopper reference of a payment method tokenised outside the plugin (for example in
   // the merchant's own Adyen /sessions call), passed as plugin properties on addPaymentMethod.
@@ -600,85 +609,214 @@ public class AdyenPaymentPluginApi
     throw new PaymentPluginApiException(INTERNAL, "#buildFormDescriptor not implemented.");
   }
 
+  /**
+   * Processes an Adyen notification (webhook). The status of the response tells Adyen whether to
+   * send the notification again (Adyen retries a notification that is not accepted for up to 30
+   * days). See #153.
+   *
+   * <ul>
+   *   <li>200 "[accepted]": the notification is processed, or a retry cannot help (the body is not
+   *       a valid notification, or it is not about a payment made by Kill Bill)
+   *   <li>401: the HMAC signature is missing or not valid
+   *   <li>500: the notification could not be processed and a retry can succeed (no HMAC key
+   *       configured, database or Kill Bill error, or no payment recorded yet for a merchant
+   *       reference that is a Kill Bill transaction id)
+   * </ul>
+   */
   @Override
   public GatewayNotification processNotification(
       final String notification,
       final Iterable<PluginProperty> properties,
       final CallContext context)
       throws PaymentPluginApiException {
-    logger.info("Notification recieved");
+    logger.info("Notification received");
 
+    final NotificationRequestItem notificationItem;
     try {
-      HMACValidator hmacValidator = new HMACValidator();
-      NotificationHandler notificationHandler = new NotificationHandler();
-      NotificationRequest notificationRequest =
-          notificationHandler.handleNotificationJson(notification);
-
-      NotificationRequestItem notificationItem = notificationRequest.getNotificationItems().get(0);
-
-      AdyenResponsesRecord record =
-          adyenDao.getResponseFromMerchantReference(notificationItem.getMerchantReference());
-      final CallContext tempContext =
-          new PluginCallContext(
-              AdyenActivator.PLUGIN_NAME,
-              clock.getUTCNow(),
-              UUID.fromString(record.getKbAccountId()),
-              UUID.fromString(record.getKbTenantId()));
-      if (hmacValidator.validateHMAC(
-          notificationItem,
-          this.adyenConfigurationHandler.getConfigurable(tempContext.getTenantId()).getHMACKey())) {
-
-        Payment payment =
-            this.killbillAPI
-                .getPaymentApi()
-                .getPayment(
-                    UUID.fromString(record.getKbPaymentId()),
-                    false,
-                    false,
-                    properties,
-                    tempContext);
-
-        ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
-        outputDTO.setPspReferenceCode(notificationItem.getPspReference());
-        if (notificationItem.isSuccess()) {
-          outputDTO.setStatus(PaymentPluginStatus.PROCESSED);
-        } else {
-          outputDTO.setStatus(PaymentPluginStatus.ERROR);
-        }
-        this.adyenDao.updateResponse(
-            UUID.fromString(record.getKbPaymentTransactionId()),
-            outputDTO,
-            UUID.fromString(record.getKbTenantId()));
-        this.adyenDao.addNotification(
-            UUID.fromString(record.getKbAccountId()),
-            UUID.fromString(record.getKbPaymentId()),
-            UUID.fromString(record.getKbPaymentTransactionId()),
-            notificationItem,
-            UUID.fromString(record.getKbTenantId()));
-
-        if (notificationItem.getAdditionalData().get(RECURRING_DATA) != null) {
-
-          this.adyenDao.updateRecurringDetailsPaymentMethod(
-              payment.getPaymentMethodId(),
-              UUID.fromString(record.getKbTenantId()),
-              notificationItem.getAdditionalData().get(RECURRING_DATA));
-        }
-
-        // The plugin tables are now up to date. On success, let Kill Bill core know right away
-        // instead of waiting for the Janitor (by default 1 hour later). See #138.
-        // Failures are left to the scheduled Janitor: it keeps the payment retry schedule of
-        // invoice payments, which an API-initiated refresh would skip.
-        if (notificationItem.isSuccess()) {
-          refreshPaymentInKillBill(UUID.fromString(record.getKbPaymentId()), tempContext);
-        }
-
-      } else {
-        logger.error("HMAC Key is not valid");
-      }
-    } catch (Exception e) {
-      logger.error("{}", e.getMessage(), e);
+      final NotificationRequest notificationRequest =
+          new NotificationHandler().handleNotificationJson(notification);
+      notificationItem = notificationRequest.getNotificationItems().get(0);
+    } catch (final RuntimeException e) {
+      // A retry would send the same body
+      logger.error("Adyen notification ignored: the body is not a valid notification", e);
+      return notificationAccepted();
     }
-    return new PluginGatewayNotification("[accepted]");
+    if (notificationItem == null) {
+      logger.error("Adyen notification ignored: the body is not a valid notification");
+      return notificationAccepted();
+    }
+
+    final String eventCode = notificationItem.getEventCode();
+    final String merchantReference = notificationItem.getMerchantReference();
+    if (merchantReference == null || merchantReference.trim().isEmpty()) {
+      logger.info("Adyen notification {} ignored: it has no merchantReference", eventCode);
+      return notificationAccepted();
+    }
+
+    final AdyenResponsesRecord record;
+    try {
+      record = adyenDao.getResponseFromMerchantReference(merchantReference);
+    } catch (final SQLException | RuntimeException e) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed, Adyen will send it again",
+          eventCode,
+          merchantReference,
+          e);
+      return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+    }
+    if (record == null) {
+      if (isKillBillTransactionId(merchantReference)) {
+        // Kill Bill sends its transaction id as reference: the payment may not be recorded yet
+        logger.warn(
+            "Adyen notification {} for merchantReference {}: no payment found, Adyen will send it"
+                + " again",
+            eventCode,
+            merchantReference);
+        return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+      }
+      logger.info(
+          "Adyen notification {} for merchantReference {} ignored: not a payment made by Kill Bill",
+          eventCode,
+          merchantReference);
+      return notificationAccepted();
+    }
+
+    final UUID kbTenantId = UUID.fromString(record.getKbTenantId());
+    final String hmacKey;
+    try {
+      hmacKey = this.adyenConfigurationHandler.getConfigurable(kbTenantId).getHMACKey();
+    } catch (final RuntimeException e) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed: the configuration of"
+              + " tenant {} cannot be read, Adyen will send it again",
+          eventCode,
+          merchantReference,
+          kbTenantId,
+          e);
+      return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+    }
+    if (hmacKey == null || hmacKey.trim().isEmpty()) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed: no HMAC key configured"
+              + " for tenant {}, Adyen will send it again",
+          eventCode,
+          merchantReference,
+          kbTenantId);
+      return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+    }
+
+    final String hmacSignature =
+        notificationItem.getAdditionalData() == null
+            ? null
+            : notificationItem.getAdditionalData().get(ApiConstants.AdditionalData.HMAC_SIGNATURE);
+    if (hmacSignature == null || hmacSignature.isEmpty()) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed: it has no HMAC signature",
+          eventCode,
+          merchantReference);
+      return notificationNotAccepted(HttpURLConnection.HTTP_UNAUTHORIZED);
+    }
+
+    final boolean validHmacSignature;
+    try {
+      validHmacSignature = new HMACValidator().validateHMAC(notificationItem, hmacKey);
+    } catch (final IllegalArgumentException | SignatureException e) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed: the HMAC key of tenant {}"
+              + " cannot be used (it must be the hexadecimal key from Adyen), Adyen will send it"
+              + " again",
+          eventCode,
+          merchantReference,
+          kbTenantId,
+          e);
+      return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+    }
+    if (!validHmacSignature) {
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed: the HMAC signature is not"
+              + " valid for the HMAC key of tenant {}, Adyen will send it again",
+          eventCode,
+          merchantReference,
+          kbTenantId);
+      return notificationNotAccepted(HttpURLConnection.HTTP_UNAUTHORIZED);
+    }
+
+    final CallContext tempContext =
+        new PluginCallContext(
+            AdyenActivator.PLUGIN_NAME,
+            clock.getUTCNow(),
+            UUID.fromString(record.getKbAccountId()),
+            kbTenantId);
+    try {
+      Payment payment =
+          this.killbillAPI
+              .getPaymentApi()
+              .getPayment(
+                  UUID.fromString(record.getKbPaymentId()), false, false, properties, tempContext);
+
+      ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
+      outputDTO.setPspReferenceCode(notificationItem.getPspReference());
+      if (notificationItem.isSuccess()) {
+        outputDTO.setStatus(PaymentPluginStatus.PROCESSED);
+      } else {
+        outputDTO.setStatus(PaymentPluginStatus.ERROR);
+      }
+      this.adyenDao.updateResponse(
+          UUID.fromString(record.getKbPaymentTransactionId()), outputDTO, kbTenantId);
+      this.adyenDao.addNotification(
+          UUID.fromString(record.getKbAccountId()),
+          UUID.fromString(record.getKbPaymentId()),
+          UUID.fromString(record.getKbPaymentTransactionId()),
+          notificationItem,
+          kbTenantId);
+
+      if (notificationItem.getAdditionalData().get(RECURRING_DATA) != null) {
+        this.adyenDao.updateRecurringDetailsPaymentMethod(
+            payment.getPaymentMethodId(),
+            kbTenantId,
+            notificationItem.getAdditionalData().get(RECURRING_DATA));
+      }
+    } catch (final Exception e) {
+      // Processing the notification again is safe: the updates are repeated and
+      // adyen_notifications accepts duplicate rows
+      logger.error(
+          "Adyen notification {} for merchantReference {} not processed, Adyen will send it again",
+          eventCode,
+          merchantReference,
+          e);
+      return notificationNotAccepted(HttpURLConnection.HTTP_INTERNAL_ERROR);
+    }
+
+    // The plugin tables are now up to date. On success, let Kill Bill core know right away
+    // instead of waiting for the Janitor (by default 1 hour later). See #138.
+    // Failures are left to the scheduled Janitor: it keeps the payment retry schedule of
+    // invoice payments, which an API-initiated refresh would skip.
+    if (notificationItem.isSuccess()) {
+      refreshPaymentInKillBill(UUID.fromString(record.getKbPaymentId()), tempContext);
+    }
+    return notificationAccepted();
+  }
+
+  /** Returns true when the merchant reference has the format of a Kill Bill transaction id. */
+  @VisibleForTesting
+  static boolean isKillBillTransactionId(final String merchantReference) {
+    return merchantReference != null
+        && KILL_BILL_TRANSACTION_ID.matcher(merchantReference.trim()).matches();
+  }
+
+  private static GatewayNotification notificationAccepted() {
+    return new PluginGatewayNotification(NOTIFICATION_ACCEPTED);
+  }
+
+  private static GatewayNotification notificationNotAccepted(final int status) {
+    return new PluginGatewayNotification(
+        null,
+        status,
+        status == HttpURLConnection.HTTP_UNAUTHORIZED
+            ? "[not accepted] invalid HMAC signature"
+            : "[not accepted] notification not processed",
+        Collections.emptyMap(),
+        Collections.emptyList());
   }
 
   /**
