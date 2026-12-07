@@ -166,14 +166,23 @@ The reason is logged by the plugin. Processing a notification that Adyen sends a
 
 ### Test Setup
 
-Since Adyen uses webhooks, the `http://<IP_ADDR>/plugins/adyen-plugin/notification` URL needs to be publicly accessible for Adyen to send notifications to it. Thus, testing can be done in one of the following ways:
+Since Adyen uses webhooks, the plugin's notification URL (`/plugins/adyen-plugin/notification`) needs to be publicly accessible for Adyen to send notifications to it. Thus, testing can be done in one of the following ways:
 
 * **Using AWS**: Test on Kill Bill running on an AWS instance. In this case, you would need to specify the AWS URL (`http://<AWS_INSTANCE_ADDR>:8080/plugins/adyen-plugin/notification`) as the webhook server URL in Adyen.
-* **Using ngrok**: If you would like to test on a local installation instead of AWS, you can use a tool like [ngrok](https://ngrok.com/) to create a temporary public DNS and redirect traffic from that DNS to the local Kill Bill server. Ngrok can be set up as follows:
-    * Install ngrok from [here](https://ngrok.com/download). 
-    * Open a terminal window and type `ngrok http 8080` (Since Kill Bill listens on port `8080`)
-    * This will display a message like `Forwarding https://39dc-117-195-30-48.in.ngrok.io -> http://localhost:8080`
-    * Copy the URL displayed above (`https://39dc-117-195-30-48.in.ngrok.io`).  In this case, you would need to specify the ngrok URL (`<your-ngrok-url>/plugins/adyen-plugin/notification`) as the webhook server URL in Adyen.
+* **Using ngrok**: If you would like to test on a local installation instead of AWS, you can use [ngrok](https://ngrok.com/) to give your local Kill Bill server a public URL. A free ngrok account is enough. Ngrok can be set up as follows:
+    * Install the ngrok agent as explained [here](https://ngrok.com/download). On Windows, ngrok recommends installing it from the Microsoft Store (or with `winget install ngrok -s msstore`).
+    * Sign up for a free ngrok account [here](https://dashboard.ngrok.com/signup).
+    * Copy your authtoken from the [ngrok dashboard](https://dashboard.ngrok.com/get-started/your-authtoken) and add it to the agent. This is needed only once per machine:
+      ```
+      ngrok config add-authtoken <YOUR_AUTHTOKEN>
+      ```
+    * Start a tunnel to Kill Bill (which listens on port `8080`):
+      ```
+      ngrok http 8080
+      ```
+    * This displays a message like `Forwarding https://<your-dev-domain> -> http://localhost:8080`, where `<your-dev-domain>` is the domain assigned to your ngrok account (for example `abc123.ngrok-free.dev` or `abc123.ngrok-free.app`). It does not change when ngrok is restarted, so the webhook URL in Adyen only needs to be set once.
+    * Specify `https://<your-dev-domain>/plugins/adyen-plugin/notification` as the webhook server URL in Adyen. The URL must include the `/plugins/adyen-plugin/notification` path: with the ngrok domain alone, Adyen's notifications reach Kill Bill's API instead of the plugin and are refused with `401 Unauthorized`.
+    * While ngrok is running, the notifications sent by Adyen and the responses of Kill Bill can be viewed at [http://localhost:4040](http://localhost:4040). Any notification can also be replayed from there.
 
 ### Testing
 1. Build, install and configure the plugin as explained above. Note that either your AWS URL or ngrok URL needs to be specified as the webhook server URL in Adyen.
