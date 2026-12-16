@@ -20,6 +20,12 @@ import com.adyen.model.notification.NotificationRequestItem;
 import com.adyen.notification.NotificationHandler;
 import com.adyen.util.HMACValidator;
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 import org.killbill.billing.ErrorCode;
@@ -134,6 +140,131 @@ public class TestAdyenNotification extends TestBase {
     assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
   }
 
+  @Test(groups = "integration")
+  public void testDisputeNotificationsDoNotChangeThePurchase() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbTransactionId = addPendingPurchase();
+    final String merchantReference = kbTransactionId.toString();
+    assertAccepted(process(notification(merchantReference, "PSP0000000000007", HMAC_KEY)));
+
+    // Dispute notifications have their own pspReference and the purchase's as originalReference
+    assertAccepted(
+        process(
+            notification(
+                "NOTIFICATION_OF_CHARGEBACK",
+                true,
+                merchantReference,
+                "DSP0000000000007",
+                "PSP0000000000007",
+                HMAC_KEY)));
+    assertAccepted(
+        process(
+            notification(
+                "CHARGEBACK",
+                true,
+                merchantReference,
+                "DSP0000000000007",
+                "PSP0000000000007",
+                HMAC_KEY)));
+    // A failed dispute event does not mark the purchase as failed either
+    assertAccepted(
+        process(
+            notification(
+                "CHARGEBACK_REVERSED",
+                false,
+                merchantReference,
+                "DSP0000000000007",
+                "PSP0000000000007",
+                HMAC_KEY)));
+
+    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
+    assertPspReference(kbTransactionId, "PSP0000000000007");
+    Assert.assertEquals(
+        storedEventCodes(kbTransactionId),
+        Arrays.asList(
+            "AUTHORISATION", "NOTIFICATION_OF_CHARGEBACK", "CHARGEBACK", "CHARGEBACK_REVERSED"));
+  }
+
+  @Test(groups = "integration")
+  public void testOtherNotificationDoesNotChangeAPendingPurchase() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbTransactionId = addPendingPurchase();
+
+    assertAccepted(
+        process(
+            notification(
+                "OFFER_CLOSED",
+                true,
+                kbTransactionId.toString(),
+                "PSP0000000000008",
+                null,
+                HMAC_KEY)));
+
+    assertStatus(kbTransactionId, PaymentPluginStatus.PENDING);
+    assertPspReference(kbTransactionId, null);
+    Assert.assertEquals(storedEventCodes(kbTransactionId), Arrays.asList("OFFER_CLOSED"));
+    // Kill Bill is not asked to reconcile the payment
+    Mockito.verify(paymentApi, Mockito.never())
+        .getPayment(
+            Mockito.any(UUID.class),
+            Mockito.eq(true),
+            Mockito.anyBoolean(),
+            Mockito.any(),
+            Mockito.any(TenantContext.class));
+  }
+
+  @Test(groups = "integration")
+  public void testRefundResultNotification() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbTransactionId = addPendingTransaction(UUID.randomUUID(), TransactionType.REFUND);
+    final String merchantReference = kbTransactionId.toString();
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUND",
+                true,
+                merchantReference,
+                "RFD0000000000009",
+                "PSP0000000000009",
+                HMAC_KEY)));
+    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
+    assertPspReference(kbTransactionId, "RFD0000000000009");
+
+    // A later REFUND_FAILED is stored only (Adyen sends it with success true)
+    assertAccepted(
+        process(
+            notification(
+                "REFUND_FAILED",
+                true,
+                merchantReference,
+                "RFF0000000000009",
+                "PSP0000000000009",
+                HMAC_KEY)));
+    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
+    assertPspReference(kbTransactionId, "RFD0000000000009");
+    Assert.assertEquals(
+        storedEventCodes(kbTransactionId), Arrays.asList("REFUND", "REFUND_FAILED"));
+  }
+
+  @Test(groups = "integration")
+  public void testVoidResultNotification() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbTransactionId = addPendingTransaction(UUID.randomUUID(), TransactionType.VOID);
+
+    assertAccepted(
+        process(
+            notification(
+                "CANCEL_OR_REFUND",
+                true,
+                kbTransactionId.toString(),
+                "CNL0000000000010",
+                "PSP0000000000010",
+                HMAC_KEY)));
+    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
+    assertPspReference(kbTransactionId, "CNL0000000000010");
+  }
+
   private GatewayNotification process(final String body) throws Exception {
     return adyenPaymentPluginApi.processNotification(body, null, context);
   }
@@ -150,11 +281,16 @@ public class TestAdyenNotification extends TestBase {
   }
 
   private UUID addPendingPurchase(final UUID kbTransactionId) throws Exception {
+    return addPendingTransaction(kbTransactionId, TransactionType.PURCHASE);
+  }
+
+  private UUID addPendingTransaction(
+      final UUID kbTransactionId, final TransactionType transactionType) throws Exception {
     dao.addResponse(
         account.getId(),
         UUID.randomUUID(),
         kbTransactionId,
-        TransactionType.PURCHASE,
+        transactionType,
         new BigDecimal("10"),
         Currency.USD,
         PaymentPluginStatus.PENDING,
@@ -168,33 +304,62 @@ public class TestAdyenNotification extends TestBase {
   private static String notification(
       final String merchantReference, final String pspReference, final String hmacKey)
       throws Exception {
-    final String unsigned = notificationJson(merchantReference, pspReference, "");
+    return notification("AUTHORISATION", true, merchantReference, pspReference, null, hmacKey);
+  }
+
+  /** A notification, signed with the given key (no signature when null). */
+  private static String notification(
+      final String eventCode,
+      final boolean success,
+      final String merchantReference,
+      final String pspReference,
+      final String originalReference,
+      final String hmacKey)
+      throws Exception {
+    final String unsigned =
+        notificationJson(
+            eventCode, success, merchantReference, pspReference, originalReference, "");
     if (hmacKey == null) {
       return unsigned;
     }
     final NotificationRequestItem item =
         new NotificationHandler().handleNotificationJson(unsigned).getNotificationItems().get(0);
     return notificationJson(
-        merchantReference, pspReference, new HMACValidator().calculateHMAC(item, hmacKey));
+        eventCode,
+        success,
+        merchantReference,
+        pspReference,
+        originalReference,
+        new HMACValidator().calculateHMAC(item, hmacKey));
   }
 
   private static String notificationJson(
-      final String merchantReference, final String pspReference, final String hmacSignature) {
+      final String eventCode,
+      final boolean success,
+      final String merchantReference,
+      final String pspReference,
+      final String originalReference,
+      final String hmacSignature) {
     final String additionalData =
         hmacSignature.isEmpty() ? "{}" : "{\"hmacSignature\":\"" + hmacSignature + "\"}";
     return "{\"live\":\"false\",\"notificationItems\":[{\"NotificationRequestItem\":{"
         + "\"additionalData\":"
         + additionalData
         + ",\"amount\":{\"currency\":\"USD\",\"value\":1000},"
-        + "\"eventCode\":\"AUTHORISATION\","
-        + "\"eventDate\":\"2026-12-03T10:00:00+01:00\","
+        + "\"eventCode\":\""
+        + eventCode
+        + "\",\"eventDate\":\"2026-12-03T10:00:00+01:00\","
         + "\"merchantAccountCode\":\"TestMerchant\","
         + "\"merchantReference\":\""
         + merchantReference
-        + "\",\"paymentMethod\":\"visa\","
+        + "\","
+        + (originalReference == null ? "" : "\"originalReference\":\"" + originalReference + "\",")
+        + "\"paymentMethod\":\"visa\","
         + "\"pspReference\":\""
         + pspReference
-        + "\",\"reason\":\"\",\"success\":\"true\"}}]}";
+        + "\",\"reason\":\"\",\"success\":\""
+        + success
+        + "\"}}]}";
   }
 
   private static void assertAccepted(final GatewayNotification notification) {
@@ -205,6 +370,32 @@ public class TestAdyenNotification extends TestBase {
   private static void assertNotAccepted(final GatewayNotification notification, final int status) {
     Assert.assertEquals(notification.getStatus(), status);
     Assert.assertNotEquals(notification.getEntity(), "[accepted]");
+  }
+
+  private void assertPspReference(final UUID kbTransactionId, final String pspReference)
+      throws Exception {
+    Assert.assertEquals(
+        dao.getResponseFromMerchantReference(kbTransactionId.toString()).getPspReference(),
+        pspReference);
+  }
+
+  /** Event codes stored in adyen_notifications for the transaction, in the order received. */
+  private static List<String> storedEventCodes(final UUID kbTransactionId) throws Exception {
+    final List<String> eventCodes = new ArrayList<>();
+    try (final Connection connection =
+            EmbeddedDbHelper.instance().getDataSource().getConnection();
+        final PreparedStatement statement =
+            connection.prepareStatement(
+                "select event_code from adyen_notifications"
+                    + " where kb_payment_transaction_id = ? order by record_id")) {
+      statement.setString(1, kbTransactionId.toString());
+      try (final ResultSet resultSet = statement.executeQuery()) {
+        while (resultSet.next()) {
+          eventCodes.add(resultSet.getString(1));
+        }
+      }
+    }
+    return eventCodes;
   }
 
   private void assertStatus(final UUID kbTransactionId, final PaymentPluginStatus status)

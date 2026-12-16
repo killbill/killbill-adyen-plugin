@@ -19,6 +19,7 @@ package org.killbill.billing.plugin.adyen;
 
 import java.io.IOException;
 import java.sql.SQLException;
+import javax.sql.DataSource;
 import org.killbill.billing.platform.test.PlatformDBTestingHelper;
 import org.killbill.billing.plugin.TestUtils;
 import org.killbill.billing.plugin.adyen.dao.AdyenDao;
@@ -61,6 +62,10 @@ public class EmbeddedDbHelper {
 
   public AdyenDao getAdyenDao() throws IOException, SQLException {
     return new AdyenDao(embeddedDB.getDataSource());
+  }
+
+  public DataSource getDataSource() throws IOException {
+    return embeddedDB.getDataSource();
   }
 
   public void resetDB() throws IOException {

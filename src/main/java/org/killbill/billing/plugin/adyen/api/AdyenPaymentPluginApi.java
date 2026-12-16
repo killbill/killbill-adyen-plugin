@@ -25,6 +25,7 @@ import com.adyen.notification.NotificationHandler;
 import com.adyen.util.HMACValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import java.math.BigDecimal;
 import java.net.HttpURLConnection;
 import java.security.SignatureException;
@@ -85,6 +86,13 @@ public class AdyenPaymentPluginApi
   private static final Pattern KILL_BILL_TRANSACTION_ID =
       Pattern.compile(
           "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+  // Event that reports the result of each transaction type the plugin sends to Adyen (a void is
+  // sent to /reversals, whose result event is CANCEL_OR_REFUND)
+  private static final Map<String, String> RESULT_EVENT_CODES =
+      ImmutableMap.of(
+          TransactionType.PURCHASE.name(), NotificationRequestItem.EVENT_CODE_AUTHORISATION,
+          TransactionType.REFUND.name(), NotificationRequestItem.EVENT_CODE_REFUND,
+          TransactionType.VOID.name(), NotificationRequestItem.EVENT_CODE_CANCEL_OR_REFUND);
   public static final String ENABLE_RECURRING = "enableRecurring";
   // Token and shopper reference of a payment method tokenised outside the plugin (for example in
   // the merchant's own Adyen /sessions call), passed as plugin properties on addPaymentMethod.
@@ -622,6 +630,10 @@ public class AdyenPaymentPluginApi
    *       configured, database or Kill Bill error, or no payment recorded yet for a merchant
    *       reference that is a Kill Bill transaction id)
    * </ul>
+   *
+   * <p>Every processed notification is stored in adyen_notifications. Only the result event of
+   * the transaction (AUTHORISATION for a purchase, REFUND for a refund, CANCEL_OR_REFUND for a
+   * void) updates its pspReference and status in adyen_responses. See #169.
    */
   @Override
   public GatewayNotification processNotification(
@@ -741,6 +753,7 @@ public class AdyenPaymentPluginApi
       return notificationNotAccepted(HttpURLConnection.HTTP_UNAUTHORIZED);
     }
 
+    final boolean resultEvent = isResultEvent(record.getTransactionType(), eventCode);
     final CallContext tempContext =
         new PluginCallContext(
             AdyenActivator.PLUGIN_NAME,
@@ -754,15 +767,24 @@ public class AdyenPaymentPluginApi
               .getPayment(
                   UUID.fromString(record.getKbPaymentId()), false, false, properties, tempContext);
 
-      ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
-      outputDTO.setPspReferenceCode(notificationItem.getPspReference());
-      if (notificationItem.isSuccess()) {
-        outputDTO.setStatus(PaymentPluginStatus.PROCESSED);
+      if (resultEvent) {
+        ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
+        outputDTO.setPspReferenceCode(notificationItem.getPspReference());
+        if (notificationItem.isSuccess()) {
+          outputDTO.setStatus(PaymentPluginStatus.PROCESSED);
+        } else {
+          outputDTO.setStatus(PaymentPluginStatus.ERROR);
+        }
+        this.adyenDao.updateResponse(
+            UUID.fromString(record.getKbPaymentTransactionId()), outputDTO, kbTenantId);
       } else {
-        outputDTO.setStatus(PaymentPluginStatus.ERROR);
+        logger.info(
+            "Adyen notification {} for merchantReference {} stored: it is not the result of the {}"
+                + " transaction, which keeps its pspReference and status",
+            eventCode,
+            merchantReference,
+            record.getTransactionType());
       }
-      this.adyenDao.updateResponse(
-          UUID.fromString(record.getKbPaymentTransactionId()), outputDTO, kbTenantId);
       this.adyenDao.addNotification(
           UUID.fromString(record.getKbAccountId()),
           UUID.fromString(record.getKbPaymentId()),
@@ -791,10 +813,22 @@ public class AdyenPaymentPluginApi
     // instead of waiting for the Janitor (by default 1 hour later). See #138.
     // Failures are left to the scheduled Janitor: it keeps the payment retry schedule of
     // invoice payments, which an API-initiated refresh would skip.
-    if (notificationItem.isSuccess()) {
+    if (resultEvent && notificationItem.isSuccess()) {
       refreshPaymentInKillBill(UUID.fromString(record.getKbPaymentId()), tempContext);
     }
     return notificationAccepted();
+  }
+
+  /**
+   * Returns true when the event is the result of the transaction recorded in adyen_responses: only
+   * this event updates the transaction's pspReference and status. Other events received for the
+   * transaction (dispute, capture, ...) are only stored in adyen_notifications (#169).
+   */
+  @VisibleForTesting
+  static boolean isResultEvent(final String transactionType, final String eventCode) {
+    return eventCode != null
+        && transactionType != null
+        && eventCode.equals(RESULT_EVENT_CODES.get(transactionType));
   }
 
   /** Returns true when the merchant reference has the format of a Kill Bill transaction id. */
