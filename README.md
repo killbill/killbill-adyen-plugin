@@ -145,6 +145,8 @@ Payments and refunds are recorded as `PENDING` when they are sent to Adyen, exce
 
 For a checkout session (`/plugins/adyen-plugin/checkout`), any failure to create the session is reported as `PLUGIN_FAILURE`, and the call returns the error: without a session, the shopper cannot pay.
 
+The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses` (the message is cut to 64 characters), and returns them in the plugin's payment information, as for the response to the request.
+
 When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 
 1. Validates the HMAC signature, stores the notification in the `adyen_notifications` table and, when the notification is the result of the transaction, updates the transaction in the `adyen_responses` table (its `psp_reference` and `transaction_status`).

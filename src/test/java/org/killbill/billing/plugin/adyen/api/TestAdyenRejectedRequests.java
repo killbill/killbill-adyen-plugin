@@ -18,6 +18,7 @@ package org.killbill.billing.plugin.adyen.api;
 
 import com.adyen.model.ApiError;
 import com.adyen.service.exception.ApiException;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -67,12 +68,13 @@ public class TestAdyenRejectedRequests extends TestBase {
             Mockito.any(),
             Mockito.any());
     final UUID kbPaymentMethodId = addPaymentMethod("recurringDetailReference", "TOKEN_1");
+    final UUID kbPaymentId = UUID.randomUUID();
     final UUID kbTransactionId = UUID.randomUUID();
 
     final PaymentTransactionInfoPlugin info =
         api.purchasePayment(
             account.getId(),
-            UUID.randomUUID(),
+            kbPaymentId,
             kbTransactionId,
             kbPaymentMethodId,
             BigDecimal.TEN,
@@ -80,7 +82,8 @@ public class TestAdyenRejectedRequests extends TestBase {
             ImmutableList.of(),
             context);
 
-    assertRefused(info, kbTransactionId, "000", "HTTP 401: HTTP Status Response - Unauthorized");
+    assertRefused(
+        info, kbPaymentId, kbTransactionId, "000", "HTTP 401: HTTP Status Response - Unauthorized");
   }
 
   @Test(groups = "integration")
@@ -95,12 +98,13 @@ public class TestAdyenRejectedRequests extends TestBase {
             Mockito.any(),
             Mockito.any());
     final UUID kbPaymentMethodId = addPaymentMethod("recurringDetailReference", "TOKEN_1");
+    final UUID kbPaymentId = UUID.randomUUID();
     final UUID kbTransactionId = UUID.randomUUID();
 
     final PaymentTransactionInfoPlugin info =
         api.purchasePayment(
             account.getId(),
-            UUID.randomUUID(),
+            kbPaymentId,
             kbTransactionId,
             kbPaymentMethodId,
             BigDecimal.TEN,
@@ -126,12 +130,13 @@ public class TestAdyenRejectedRequests extends TestBase {
             Mockito.anyBoolean(),
             Mockito.any());
     final UUID kbPaymentMethodId = addPaymentMethod("enableRecurring", "true");
+    final UUID kbPaymentId = UUID.randomUUID();
     final UUID kbTransactionId = UUID.randomUUID();
 
     final PaymentTransactionInfoPlugin info =
         api.purchasePayment(
             account.getId(),
-            UUID.randomUUID(),
+            kbPaymentId,
             kbTransactionId,
             kbPaymentMethodId,
             BigDecimal.TEN,
@@ -140,7 +145,11 @@ public class TestAdyenRejectedRequests extends TestBase {
             context);
 
     assertRefused(
-        info, kbTransactionId, null, "Adyen checkout session not created: Connection reset");
+        info,
+        kbPaymentId,
+        kbTransactionId,
+        null,
+        "Adyen checkout session not created: Connection reset");
     Assert.assertTrue(info.getProperties().isEmpty());
   }
 
@@ -165,6 +174,7 @@ public class TestAdyenRejectedRequests extends TestBase {
 
     assertRefused(
         info,
+        kbPaymentId,
         kbTransactionId,
         "167",
         "HTTP 422: Original pspReference required for this operation");
@@ -187,7 +197,34 @@ public class TestAdyenRejectedRequests extends TestBase {
             ImmutableList.of(),
             context);
 
-    assertRefused(info, kbTransactionId, "010", "HTTP 403: Not allowed");
+    assertRefused(info, kbPaymentId, kbTransactionId, "010", "HTTP 403: Not allowed");
+  }
+
+  @Test(groups = "integration")
+  public void testLongErrorMessageIsStoredTruncated() throws Exception {
+    final String longMessage = Strings.repeat("x", 100);
+    Mockito.doThrow(apiException(422, "702", longMessage))
+        .when(client)
+        .reversal(Mockito.any(), Mockito.any());
+    final UUID kbPaymentId = addProcessedPurchase();
+    final UUID kbTransactionId = UUID.randomUUID();
+
+    final PaymentTransactionInfoPlugin info =
+        api.voidPayment(
+            account.getId(),
+            kbPaymentId,
+            kbTransactionId,
+            UUID.randomUUID(),
+            ImmutableList.of(),
+            context);
+
+    // Kill Bill gets the full message; adyen_responses keeps the first 64 characters
+    Assert.assertEquals(info.getStatus(), PaymentPluginStatus.CANCELED);
+    Assert.assertEquals(info.getGatewayError(), "HTTP 422: " + longMessage);
+    final PaymentTransactionInfoPlugin reloaded = reload(kbPaymentId, kbTransactionId);
+    Assert.assertEquals(reloaded.getGatewayErrorCode(), "702");
+    Assert.assertEquals(
+        reloaded.getGatewayError(), ("HTTP 422: " + longMessage).substring(0, 64));
   }
 
   private UUID addPaymentMethod(final String propertyKey, final String propertyValue)
@@ -228,6 +265,7 @@ public class TestAdyenRejectedRequests extends TestBase {
 
   private void assertRefused(
       final PaymentTransactionInfoPlugin info,
+      final UUID kbPaymentId,
       final UUID kbTransactionId,
       final String errorCode,
       final String errorMessage)
@@ -237,6 +275,20 @@ public class TestAdyenRejectedRequests extends TestBase {
     Assert.assertEquals(info.getGatewayError(), errorMessage);
     Assert.assertNull(info.getFirstPaymentReferenceId());
     Assert.assertEquals(transactionStatus(kbTransactionId), PaymentPluginStatus.CANCELED.name());
+
+    // The error is kept when the payment is read again from the plugin
+    final PaymentTransactionInfoPlugin reloaded = reload(kbPaymentId, kbTransactionId);
+    Assert.assertEquals(reloaded.getStatus(), PaymentPluginStatus.CANCELED);
+    Assert.assertEquals(reloaded.getGatewayErrorCode(), errorCode);
+    Assert.assertEquals(reloaded.getGatewayError(), errorMessage);
+  }
+
+  private PaymentTransactionInfoPlugin reload(final UUID kbPaymentId, final UUID kbTransactionId)
+      throws Exception {
+    return api.getPaymentInfo(account.getId(), kbPaymentId, ImmutableList.of(), context).stream()
+        .filter(transaction -> kbTransactionId.equals(transaction.getKbTransactionPaymentId()))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("No transaction " + kbTransactionId));
   }
 
   private static ApiException apiException(
