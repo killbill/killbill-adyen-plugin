@@ -135,7 +135,17 @@ The override only applies to payments made through one of these API calls. Invoi
 
 ## Payment status after an Adyen notification
 
-Payments and refunds are recorded as `PENDING` when they are sent to Adyen. When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
+Payments and refunds are recorded as `PENDING` when they are sent to Adyen, except when Adyen refuses the request:
+
+| Adyen's answer to the request | Status in Kill Bill |
+| --- | --- |
+| Accepted | `PENDING`, until Adyen's notification arrives (see below). |
+| Refused, HTTP 4xx (for example an invalid API key, an invalid field or a missing token), or the request could not be sent | `PLUGIN_FAILURE`, with Adyen's error code and message as the transaction's gateway error code and message. Nothing was created on Adyen's side and no notification will follow. Invoice payments are retried on Kill Bill's plugin failure schedule. |
+| No answer (network error, timeout) or HTTP 5xx | `PENDING`: the request may have reached Adyen, and Adyen's notification settles it. |
+
+For a checkout session (`/plugins/adyen-plugin/checkout`), any failure to create the session is reported as `PLUGIN_FAILURE`, and the call returns the error: without a session, the shopper cannot pay.
+
+When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 
 1. Validates the HMAC signature, stores the notification in the `adyen_notifications` table and, when the notification is the result of the transaction, updates the transaction in the `adyen_responses` table (its `psp_reference` and `transaction_status`).
 2. Stores the recurring token on the payment method, if Adyen sent one.

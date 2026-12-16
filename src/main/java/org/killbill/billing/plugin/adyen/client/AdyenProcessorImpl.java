@@ -16,6 +16,7 @@
  */
 package org.killbill.billing.plugin.adyen.client;
 
+import com.adyen.model.ApiError;
 import com.adyen.model.checkout.CreateCheckoutSessionResponse;
 import com.adyen.model.checkout.PaymentRefundResource;
 import com.adyen.model.checkout.PaymentReversalResource;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.joda.time.LocalDate;
+import org.killbill.billing.payment.plugin.api.PaymentPluginStatus;
 import org.killbill.billing.plugin.adyen.api.ProcessorInputDTO;
 import org.killbill.billing.plugin.adyen.api.ProcessorOutputDTO;
 import org.killbill.billing.plugin.adyen.core.AdyenConfigurationHandler;
@@ -65,6 +67,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
       e.printStackTrace();
+      if (isRejectedByAdyen(e)) {
+        return rejectedOutput(e);
+      }
     }
     ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
     if (response != null) {
@@ -91,10 +96,14 @@ public class AdyenProcessorImpl implements GatewayProcessor {
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
       e.printStackTrace();
+      // Without a session the shopper cannot pay: report the failure instead of a pending payment
+      return failedOutput(null, "Adyen checkout session not created: " + e.getMessage());
     } catch (ApiException e) {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
       e.printStackTrace();
+      // Whatever the HTTP status, no session reached the shopper, so no payment can follow
+      return rejectedOutput(e);
     }
 
     ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
@@ -126,6 +135,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
       e.printStackTrace();
+      if (isRejectedByAdyen(e)) {
+        return rejectedOutput(e);
+      }
     }
 
     ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
@@ -176,6 +188,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
       e.printStackTrace();
+      if (isRejectedByAdyen(e)) {
+        return rejectedOutput(e);
+      }
     }
 
     ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
@@ -183,6 +198,41 @@ public class AdyenProcessorImpl implements GatewayProcessor {
       outputDTO.setFirstPaymentReferenceId(response.getPspReference());
     }
 
+    return outputDTO;
+  }
+
+  /**
+   * Returns true when Adyen refused the request (HTTP 4xx) or the request could not be sent (no
+   * HTTP status): nothing was created on Adyen's side. Other failures (network error, timeout,
+   * HTTP 5xx) may have reached Adyen, so the transaction stays PENDING and its webhook settles it.
+   * See #165.
+   */
+  static boolean isRejectedByAdyen(final ApiException e) {
+    return e.getStatusCode() < 500;
+  }
+
+  /** Output of a request that Adyen refused: CANCELED, with Adyen's error code and message. */
+  static ProcessorOutputDTO rejectedOutput(final ApiException e) {
+    final ApiError error = e.getError();
+    final boolean hasStatus = e.getStatusCode() > 0;
+    final String errorCode;
+    if (error != null && error.getErrorCode() != null) {
+      errorCode = error.getErrorCode();
+    } else {
+      errorCode = hasStatus ? String.valueOf(e.getStatusCode()) : null;
+    }
+    final String errorMessage =
+        error != null && error.getMessage() != null ? error.getMessage() : e.getMessage();
+    return failedOutput(
+        errorCode, hasStatus ? "HTTP " + e.getStatusCode() + ": " + errorMessage : errorMessage);
+  }
+
+  private static ProcessorOutputDTO failedOutput(
+      final String errorCode, final String errorMessage) {
+    final ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
+    outputDTO.setStatus(PaymentPluginStatus.CANCELED);
+    outputDTO.setGatewayErrorCode(errorCode);
+    outputDTO.setGatewayError(errorMessage);
     return outputDTO;
   }
 }
