@@ -137,9 +137,19 @@ The override only applies to payments made through one of these API calls. Invoi
 
 Payments and refunds are recorded as `PENDING` when they are sent to Adyen. When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 
-1. Validates the HMAC signature and updates the matching transaction in its own tables.
+1. Validates the HMAC signature, stores the notification in the `adyen_notifications` table and, when the notification is the result of the transaction, updates the transaction in the `adyen_responses` table (its `psp_reference` and `transaction_status`).
 2. Stores the recurring token on the payment method, if Adyen sent one.
-3. For a successful notification, asks Kill Bill core to reconcile the payment right away, so the transaction moves from `PENDING` to `SUCCESS` without waiting for the Janitor.
+3. For a successful result notification, asks Kill Bill core to reconcile the payment right away, so the transaction moves from `PENDING` to `SUCCESS` without waiting for the Janitor.
+
+The result notification of each transaction is:
+
+| Kill Bill transaction | Result notification |
+| --- | --- |
+| `PURCHASE` | `AUTHORISATION` |
+| `REFUND` | `REFUND` |
+| `VOID` | `CANCEL_OR_REFUND` (the plugin sends voids to Adyen's `/reversals` endpoint) |
+
+Any other notification Adyen sends for a transaction, such as the dispute notifications (`NOTIFICATION_OF_CHARGEBACK`, `CHARGEBACK`, ...), `CAPTURE`, `OFFER_CLOSED`, `REFUND_FAILED` or `REFUNDED_REVERSED`, is only stored in `adyen_notifications`: the transaction keeps its own `psp_reference` and `transaction_status`.
 
 Failed notifications, and successful ones whose immediate reconciliation fails (the error is logged), are handled by the Kill Bill Janitor. Leaving failures to the Janitor keeps the payment retry schedule of invoice payments. By default the Janitor checks `PENDING` transactions 1 hour after the payment and again 1 day after that. The delays can be shortened with the `org.killbill.payment.janitor.pending.retries` property, for example:
 
