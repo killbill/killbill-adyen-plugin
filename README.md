@@ -187,11 +187,11 @@ The plugin records these notifications in Kill Bill when Adyen sends them with `
 
 | Notification | Change in Kill Bill |
 | --- | --- |
-| `CHARGEBACK`, for a purchase | A `CHARGEBACK` transaction for the disputed amount and currency of the notification. With `invoicePaymentEnabled=true` and a payment linked to an invoice, the invoice is updated too (see [Configuration](#configuration)). |
-| `CHARGEBACK_REVERSED`, for a purchase | The chargeback is reversed: a failed `CHARGEBACK` transaction with the external key of the chargeback. An invoice updated by the chargeback is paid again. |
-| `REFUND_FAILED` or `REFUNDED_REVERSED`, for a refund | The refund becomes `PAYMENT_FAILURE`, with the event code as gateway error code and Adyen's `reason` as gateway error message. In `adyen_responses`, the refund keeps its `psp_reference`, its `transaction_status` becomes `ERROR`, and the event code and reason are kept in `psp_error_codes` and `refusal_reason`. The invoice is not changed. |
+| `CHARGEBACK`, for a purchase | A `CHARGEBACK` transaction for the disputed amount and currency of the notification, with the dispute's `pspReference` as external key. With `invoicePaymentEnabled=true` and a payment linked to an invoice, the invoice is updated too (see [Configuration](#configuration)). |
+| `CHARGEBACK_REVERSED`, for a purchase | The chargeback the plugin recorded for the dispute is reversed: a failed `CHARGEBACK` transaction with the same external key. If the chargeback updated the invoice, the reversal does too and the invoice is paid again, whatever the current `invoicePaymentEnabled` value. A chargeback recorded another way (for example through the Kill Bill API) is not reversed by the plugin. |
+| `REFUND_FAILED` or `REFUNDED_REVERSED`, for a refund | The refund becomes `PAYMENT_FAILURE`, with the event code as gateway error code and Adyen's `reason` as gateway error message. The payment keeps the state of a newer transaction, if any. In `adyen_responses`, the refund keeps its `psp_reference`, its `transaction_status` becomes `ERROR`, and the event code and reason are kept in `psp_error_codes` and `refusal_reason`. The invoice is not changed. |
 
-Kill Bill records one chargeback per payment: a `CHARGEBACK` is ignored while the payment is charged back, and `SECOND_CHARGEBACK` and `NOTIFICATION_OF_CHARGEBACK` are only stored. A notification that Adyen sends again changes nothing more. If Kill Bill cannot record the change, the plugin answers with HTTP `500`, so that Adyen sends the notification again.
+Kill Bill records one chargeback per payment: a `CHARGEBACK` is ignored while the payment is charged back, and `SECOND_CHARGEBACK` and `NOTIFICATION_OF_CHARGEBACK` are only stored. A notification that Adyen sends again changes nothing more: a dispute already recorded is not recorded again, even after its reversal, and a refund failed by `REFUND_FAILED` or `REFUNDED_REVERSED` stays failed if Adyen sends its `REFUND` notification again. If Kill Bill cannot record the change, the plugin answers with HTTP `500`, so that Adyen sends the notification again.
 
 ### Response to Adyen
 
