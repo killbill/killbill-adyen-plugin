@@ -31,6 +31,8 @@ In 0.11.x, the Java EE `javax` namespace is replaced by the `jakarta` namespace.
 
 **Change in 0.12.0:** payments with a stored token are sent to Adyen with `recurringProcessingModel=Subscription` by default (earlier versions always sent `CardOnFile`), and new tokens are stored for the same model. To keep the previous behaviour, set `org.killbill.billing.plugin.adyen.recurringProcessingModel=CardOnFile` (see the configuration below).
 
+**Change in 0.12.0:** a payment, refund or void that Adyen refuses (HTTP 4xx, for example an invalid API key, an invalid field or a missing token), or that could not be sent, is now recorded as `PLUGIN_FAILURE` with Adyen's error code and message. Earlier versions recorded it as `PENDING`, where it stayed, as no notification follows a refused request. A checkout session that cannot be created now makes `/plugins/adyen-plugin/checkout` return the error. See [Payment status after an Adyen notification](#payment-status-after-an-adyen-notification). Existing databases need the `refusal_reason` column enlarged (see [Requirements](#requirements)).
+
 
 ## Requirements
 
