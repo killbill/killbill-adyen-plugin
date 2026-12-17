@@ -53,6 +53,11 @@ public class AdyenDao
     extends PluginPaymentDao<
         AdyenResponsesRecord, AdyenResponses, AdyenPaymentMethodsRecord, AdyenPaymentMethods> {
 
+  // Notifications that fail a refund after Adyen accepted it: their event code is kept in
+  // psp_error_codes, and the refund stays failed whatever result notification comes later
+  public static final List<String> REFUND_FAILURE_EVENT_CODES =
+      List.of("REFUND_FAILED", "REFUNDED_REVERSED");
+
   public AdyenDao(final DataSource dataSource) throws SQLException {
     super(ADYEN_RESPONSES, ADYEN_PAYMENT_METHODS, dataSource);
     // Save space in the database
@@ -165,6 +170,44 @@ public class AdyenDao
                 .update(ADYEN_RESPONSES)
                 .set(ADYEN_RESPONSES.PSP_REFERENCE, outputDTO.getPspReferenceCode())
                 .set(ADYEN_RESPONSES.TRANSACTION_STATUS, outputDTO.getStatus().name())
+                .where(
+                    ADYEN_RESPONSES.KB_PAYMENT_TRANSACTION_ID.equal(
+                        kbPaymentTransactionId.toString()))
+                // Checked in the same statement, so that a result notification processed at the
+                // same time as a refund failure cannot set the failed refund back
+                .and(
+                    ADYEN_RESPONSES
+                        .PSP_ERROR_CODES
+                        .isNull()
+                        .or(ADYEN_RESPONSES.PSP_ERROR_CODES.notIn(REFUND_FAILURE_EVENT_CODES)))
+                .and(ADYEN_RESPONSES.KB_TENANT_ID.equal(tenantId.toString()))
+                .execute();
+            return null;
+          }
+        });
+  }
+
+  /**
+   * Marks the transaction as failed after Adyen reported it failed in a later notification (for
+   * example REFUND_FAILED): its pspReference is kept, and the error code and message are returned
+   * in the plugin's payment information.
+   */
+  public void updateResponseAsFailed(
+      final UUID kbPaymentTransactionId,
+      final String errorCode,
+      @Nullable final String errorMessage,
+      final UUID tenantId)
+      throws SQLException {
+    execute(
+        dataSource.getConnection(),
+        new WithConnectionCallback<AdyenResponsesRecord>() {
+          @Override
+          public AdyenResponsesRecord withConnection(final Connection conn) throws SQLException {
+            DSL.using(conn, dialect, settings)
+                .update(ADYEN_RESPONSES)
+                .set(ADYEN_RESPONSES.TRANSACTION_STATUS, PaymentPluginStatus.ERROR.name())
+                .set(ADYEN_RESPONSES.PSP_ERROR_CODES, errorCode)
+                .set(ADYEN_RESPONSES.REFUSAL_REASON, errorMessage)
                 .where(
                     ADYEN_RESPONSES.KB_PAYMENT_TRANSACTION_ID.equal(
                         kbPaymentTransactionId.toString()))

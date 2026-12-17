@@ -30,7 +30,13 @@ import java.util.Properties;
 import java.util.UUID;
 import org.killbill.billing.ErrorCode;
 import org.killbill.billing.catalog.api.Currency;
+import org.killbill.billing.invoice.api.InvoiceApiException;
+import org.killbill.billing.payment.api.Payment;
 import org.killbill.billing.payment.api.PaymentApiException;
+import org.killbill.billing.payment.api.PaymentAttempt;
+import org.killbill.billing.payment.api.PaymentOptions;
+import org.killbill.billing.payment.api.PaymentTransaction;
+import org.killbill.billing.payment.api.TransactionStatus;
 import org.killbill.billing.payment.api.TransactionType;
 import org.killbill.billing.payment.plugin.api.GatewayNotification;
 import org.killbill.billing.payment.plugin.api.PaymentPluginStatus;
@@ -143,7 +149,13 @@ public class TestAdyenNotification extends TestBase {
   @Test(groups = "integration")
   public void testDisputeNotificationsDoNotChangeThePurchase() throws Exception {
     useHmacKey(HMAC_KEY);
-    final UUID kbTransactionId = addPendingPurchase();
+    final UUID kbPaymentId = UUID.randomUUID();
+    final UUID kbTransactionId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.PURCHASE);
+    mockPayment(
+        kbPaymentId,
+        mockTransaction(
+            kbTransactionId, TransactionType.PURCHASE, TransactionStatus.SUCCESS, null));
     final String merchantReference = kbTransactionId.toString();
     assertAccepted(process(notification(merchantReference, "PSP0000000000007", HMAC_KEY)));
 
@@ -230,21 +242,6 @@ public class TestAdyenNotification extends TestBase {
                 HMAC_KEY)));
     assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
     assertPspReference(kbTransactionId, "RFD0000000000009");
-
-    // A later REFUND_FAILED is stored only (Adyen sends it with success true)
-    assertAccepted(
-        process(
-            notification(
-                "REFUND_FAILED",
-                true,
-                merchantReference,
-                "RFF0000000000009",
-                "PSP0000000000009",
-                HMAC_KEY)));
-    assertStatus(kbTransactionId, PaymentPluginStatus.PROCESSED);
-    assertPspReference(kbTransactionId, "RFD0000000000009");
-    Assert.assertEquals(
-        storedEventCodes(kbTransactionId), Arrays.asList("REFUND", "REFUND_FAILED"));
   }
 
   @Test(groups = "integration")
@@ -265,13 +262,380 @@ public class TestAdyenNotification extends TestBase {
     assertPspReference(kbTransactionId, "CNL0000000000010");
   }
 
+  @Test(groups = "integration")
+  public void testChargebackIsRecordedOnThePayment() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000011");
+    final Payment payment = mockPayment(kbPaymentId, purchase);
+
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000011"));
+    // invoicePaymentEnabled is false by default: the chargeback is recorded on the payment only,
+    // with the dispute's pspReference as external key
+    verifyChargebacks(kbPaymentId, "DSP0000000000011", 1);
+    verifyNoInvoiceChargeback();
+    assertPspReference(purchase.getId(), "PSP0000000000011");
+
+    // Adyen sends the notification again: the dispute is already recorded
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000011");
+    Mockito.when(payment.getTransactions()).thenReturn(Arrays.asList(purchase, chargeback));
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000011"));
+    verifyChargebacks(kbPaymentId, "DSP0000000000011", 1);
+
+    // Another dispute while the payment is charged back: Kill Bill records one chargeback
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000111"));
+    verifyChargebacks(kbPaymentId, "DSP0000000000111", 0);
+  }
+
+  @Test(groups = "integration")
+  public void testChargebackReversal() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000012");
+    final Payment payment = mockPayment(kbPaymentId, purchase);
+
+    // No chargeback to reverse
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000012"));
+    verifyChargebackReversals(kbPaymentId, "DSP0000000000012", 0);
+
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000012");
+    Mockito.when(payment.getTransactions()).thenReturn(Arrays.asList(purchase, chargeback));
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000012"));
+    verifyChargebackReversals(kbPaymentId, "DSP0000000000012", 1);
+    verifyNoInvoiceChargeback();
+
+    // Adyen sends the notification again: the chargeback is already reversed
+    final PaymentTransaction reversedChargeback =
+        chargebackTransaction(TransactionStatus.PAYMENT_FAILURE, "DSP0000000000012");
+    Mockito.when(payment.getTransactions())
+        .thenReturn(Arrays.asList(purchase, chargeback, reversedChargeback));
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000012"));
+    verifyChargebackReversals(kbPaymentId, "DSP0000000000012", 1);
+
+    // The CHARGEBACK of the reversed dispute sent again does not charge the payment back again
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000012"));
+    verifyChargebacks(kbPaymentId, "DSP0000000000012", 0);
+  }
+
+  @Test(groups = "integration")
+  public void testChargebackNotRecordedByThePluginIsNotReversed() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000019");
+    // A chargeback recorded through the Kill Bill API: it may belong to another dispute
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "manual-chargeback");
+    mockPayment(kbPaymentId, purchase, chargeback);
+
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000019"));
+    verifyChargebackReversals(kbPaymentId, "manual-chargeback", 0);
+    verifyNoInvoiceChargeback();
+  }
+
+  @Test(groups = "integration")
+  public void testInvoiceChargebackWhenInvoicePaymentEnabled() throws Exception {
+    useHmacKey(HMAC_KEY, true);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000013");
+    final Payment payment = mockPayment(kbPaymentId, purchase);
+    // The payment is linked to an invoice (TestBase returns an invoice for any payment)
+
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000013"));
+    Mockito.verify(paymentApi)
+        .createChargebackWithPaymentControl(
+            Mockito.eq(account),
+            Mockito.eq(kbPaymentId),
+            Mockito.argThat(amount -> amount.compareTo(new BigDecimal("10")) == 0),
+            Mockito.eq(Currency.USD),
+            Mockito.any(),
+            Mockito.eq("DSP0000000000013"),
+            Mockito.argThat(TestAdyenNotification::withInvoiceControl),
+            Mockito.any());
+    verifyChargebacks(kbPaymentId, "DSP0000000000013", 0);
+
+    // Kill Bill recorded the chargeback with the invoice payment control plugin
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000013");
+    final PaymentAttempt attempt = invoiceChargebackAttempt("DSP0000000000013");
+    Mockito.when(payment.getTransactions()).thenReturn(Arrays.asList(purchase, chargeback));
+    Mockito.when(payment.getPaymentAttempts()).thenReturn(Arrays.asList(attempt));
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000013"));
+    verifyInvoiceChargebackReversal(kbPaymentId, "DSP0000000000013");
+    verifyChargebackReversals(kbPaymentId, "DSP0000000000013", 0);
+  }
+
+  @Test(groups = "integration")
+  public void testReversalFollowsTheChargebackNotTheCurrentSetting() throws Exception {
+    // invoicePaymentEnabled was true when the chargeback was recorded, and is false now
+    useHmacKey(HMAC_KEY, false);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000020");
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000020");
+    final PaymentAttempt attempt = invoiceChargebackAttempt("DSP0000000000020");
+    final Payment payment = mockPayment(kbPaymentId, purchase, chargeback);
+    Mockito.when(payment.getPaymentAttempts()).thenReturn(Arrays.asList(attempt));
+
+    assertAccepted(dispute("CHARGEBACK_REVERSED", purchase, "DSP0000000000020"));
+    verifyInvoiceChargebackReversal(kbPaymentId, "DSP0000000000020");
+    verifyChargebackReversals(kbPaymentId, "DSP0000000000020", 0);
+  }
+
+  @Test(groups = "integration")
+  public void testChargebackOfPaymentWithoutInvoiceWhenInvoicePaymentEnabled() throws Exception {
+    useHmacKey(HMAC_KEY, true);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000014");
+    mockPayment(kbPaymentId, purchase);
+    Mockito.when(
+            invoiceUserApi.getInvoiceByPayment(
+                Mockito.eq(kbPaymentId), Mockito.any(TenantContext.class)))
+        .thenThrow(new InvoiceApiException(ErrorCode.INVOICE_NOT_FOUND, kbPaymentId));
+
+    assertAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000014"));
+    verifyChargebacks(kbPaymentId, "DSP0000000000014", 1);
+    verifyNoInvoiceChargeback();
+  }
+
+  @Test(groups = "integration")
+  public void testDisputeNotificationsStoredOnly() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000015");
+    mockPayment(kbPaymentId, purchase);
+
+    assertAccepted(dispute("NOTIFICATION_OF_CHARGEBACK", purchase, "DSP0000000000015"));
+    assertAccepted(dispute("SECOND_CHARGEBACK", purchase, "DSP0000000000015"));
+    // A notification with success false is stored only too
+    assertAccepted(
+        process(
+            notification(
+                "CHARGEBACK",
+                false,
+                purchase.getId().toString(),
+                "DSP0000000000015",
+                null,
+                HMAC_KEY)));
+
+    verifyChargebacks(kbPaymentId, "DSP0000000000015", 0);
+    verifyNoInvoiceChargeback();
+    Assert.assertEquals(
+        storedEventCodes(purchase.getId()),
+        Arrays.asList(
+            "AUTHORISATION", "NOTIFICATION_OF_CHARGEBACK", "SECOND_CHARGEBACK", "CHARGEBACK"));
+  }
+
+  @Test(groups = "integration")
+  public void testChargebackNotRecordedIsRetried() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000016");
+    mockPayment(kbPaymentId, purchase);
+    Mockito.when(
+            paymentApi.createChargeback(
+                Mockito.any(),
+                Mockito.eq(kbPaymentId),
+                Mockito.any(),
+                Mockito.any(),
+                Mockito.any(),
+                Mockito.any(),
+                Mockito.any()))
+        .thenThrow(new PaymentApiException(ErrorCode.PAYMENT_NO_SUCH_PAYMENT, kbPaymentId));
+
+    assertNotAccepted(dispute("CHARGEBACK", purchase, "DSP0000000000016"), 500);
+  }
+
+  @Test(groups = "integration")
+  public void testRefundFailure() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000017");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(kbRefundId, TransactionType.REFUND, TransactionStatus.SUCCESS, null);
+    final Payment payment = mockPayment(kbPaymentId, purchase, refund);
+    final String refundResult =
+        notification(
+            "REFUND",
+            true,
+            kbRefundId.toString(),
+            "RFD0000000000017",
+            "PSP0000000000017",
+            HMAC_KEY);
+    assertAccepted(process(refundResult));
+    final String refundFailed =
+        notification(
+            "REFUND_FAILED",
+            true,
+            kbRefundId.toString(),
+            "RFF0000000000017",
+            "PSP0000000000017",
+            "Refund could not be processed",
+            HMAC_KEY);
+
+    assertAccepted(process(refundFailed));
+    // The refund keeps its pspReference and returns Adyen's failure as its gateway error
+    assertRefundFailed(kbRefundId, "RFD0000000000017", "REFUND_FAILED");
+    Assert.assertEquals(
+        dao.getResponseFromMerchantReference(kbRefundId.toString()).getRefusalReason(),
+        "Refund could not be processed");
+    verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_FAILED", 1);
+
+    // Adyen sends the notification again: the refund is already failed in Kill Bill (the admin
+    // API mock has set its status)
+    assertAccepted(process(refundFailed));
+    verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_FAILED", 1);
+
+    // Adyen sends the REFUND notification again: the refund stays failed
+    assertAccepted(process(refundResult));
+    assertRefundFailed(kbRefundId, "RFD0000000000017", "REFUND_FAILED");
+    Assert.assertEquals(
+        storedEventCodes(kbRefundId),
+        Arrays.asList("REFUND", "REFUND_FAILED", "REFUND_FAILED", "REFUND"));
+  }
+
+  @Test(groups = "integration")
+  public void testRefundedReversed() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000018");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(kbRefundId, TransactionType.REFUND, TransactionStatus.SUCCESS, null);
+    final Payment payment = mockPayment(kbPaymentId, purchase, refund);
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUNDED_REVERSED",
+                true,
+                kbRefundId.toString(),
+                "RFR0000000000018",
+                "PSP0000000000018",
+                HMAC_KEY)));
+    assertRefundFailed(kbRefundId, null, "REFUNDED_REVERSED");
+    Assert.assertNull(
+        dao.getResponseFromMerchantReference(kbRefundId.toString()).getRefusalReason());
+    verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_FAILED", 1);
+  }
+
+  @Test(groups = "integration")
+  public void testFailureOfAnOlderRefundKeepsThePaymentState() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000021");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(kbRefundId, TransactionType.REFUND, TransactionStatus.SUCCESS, null);
+    final PaymentTransaction newerRefund =
+        mockTransaction(
+            UUID.randomUUID(), TransactionType.REFUND, TransactionStatus.PENDING, null);
+    final Payment payment = mockPayment(kbPaymentId, purchase, refund, newerRefund);
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUND_FAILED",
+                true,
+                kbRefundId.toString(),
+                "RFF0000000000021",
+                "PSP0000000000021",
+                HMAC_KEY)));
+    // The newer refund stays the payment's current state
+    verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_PENDING", 1);
+  }
+
+  @Test(groups = "integration")
+  public void testRefundAlreadyFailedInKillBill() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000022");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(
+            kbRefundId, TransactionType.REFUND, TransactionStatus.PAYMENT_FAILURE, null);
+    final Payment payment = mockPayment(kbPaymentId, purchase, refund);
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUND_FAILED",
+                true,
+                kbRefundId.toString(),
+                "RFF0000000000022",
+                "PSP0000000000022",
+                HMAC_KEY)));
+    // The plugin row is updated, Kill Bill is left as it is
+    assertRefundFailed(kbRefundId, null, "REFUND_FAILED");
+    verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_FAILED", 0);
+  }
+
+  @Test(groups = "integration")
+  public void testFailureOfARefundAfterAChargebackReversal() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000023");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(kbRefundId, TransactionType.REFUND, TransactionStatus.SUCCESS, null);
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000023");
+    final PaymentTransaction reversedChargeback =
+        chargebackTransaction(TransactionStatus.PAYMENT_FAILURE, "DSP0000000000023");
+    final Payment payment =
+        mockPayment(kbPaymentId, purchase, refund, chargeback, reversedChargeback);
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUND_FAILED",
+                true,
+                kbRefundId.toString(),
+                "RFF0000000000023",
+                "PSP0000000000023",
+                HMAC_KEY)));
+    // Kill Bill keeps CHARGEBACK_FAILED as the payment's state after a chargeback reversal
+    verifyRefundFailures(payment, refund, "CHARGEBACK_FAILED", "CHARGEBACK_FAILED", 1);
+  }
+
+  @Test(groups = "integration")
+  public void testResultUpdateDoesNotSetAFailedRefundBack() throws Exception {
+    final UUID kbRefundId =
+        addPendingTransaction(UUID.randomUUID(), UUID.randomUUID(), TransactionType.REFUND);
+    dao.updateResponseAsFailed(
+        kbRefundId, "REFUND_FAILED", "Refund could not be processed", context.getTenantId());
+
+    // A REFUND notification read before the failure was recorded, updating the row after it
+    final ProcessorOutputDTO result = new ProcessorOutputDTO();
+    result.setPspReferenceCode("RFD0000000000024");
+    result.setStatus(PaymentPluginStatus.PROCESSED);
+    dao.updateResponse(kbRefundId, result, context.getTenantId());
+
+    assertRefundFailed(kbRefundId, null, "REFUND_FAILED");
+  }
+
   private GatewayNotification process(final String body) throws Exception {
     return adyenPaymentPluginApi.processNotification(body, null, context);
   }
 
   private void useHmacKey(final String hmacKey) throws Exception {
+    useHmacKey(hmacKey, false);
+  }
+
+  private void useHmacKey(final String hmacKey, final boolean invoicePaymentEnabled)
+      throws Exception {
     final Properties properties = TestUtils.loadProperties(PROPERTIES_FILE_NAME);
     properties.setProperty("org.killbill.billing.plugin.adyen.hcmaKey", hmacKey);
+    properties.setProperty(
+        "org.killbill.billing.plugin.adyen.invoicePaymentEnabled",
+        String.valueOf(invoicePaymentEnabled));
     adyenConfigPropertiesConfigurationHandler.setDefaultConfigurable(
         new AdyenConfigProperties(properties, ""));
   }
@@ -286,9 +650,15 @@ public class TestAdyenNotification extends TestBase {
 
   private UUID addPendingTransaction(
       final UUID kbTransactionId, final TransactionType transactionType) throws Exception {
+    return addPendingTransaction(UUID.randomUUID(), kbTransactionId, transactionType);
+  }
+
+  private UUID addPendingTransaction(
+      final UUID kbPaymentId, final UUID kbTransactionId, final TransactionType transactionType)
+      throws Exception {
     dao.addResponse(
         account.getId(),
-        UUID.randomUUID(),
+        kbPaymentId,
         kbTransactionId,
         transactionType,
         new BigDecimal("10"),
@@ -298,6 +668,169 @@ public class TestAdyenNotification extends TestBase {
         new ProcessorOutputDTO(),
         context.getTenantId());
     return kbTransactionId;
+  }
+
+  /**
+   * Records a purchase completed by its AUTHORISATION notification, and returns it as the Kill Bill
+   * transaction.
+   */
+  private PaymentTransaction addProcessedPurchase(
+      final UUID kbPaymentId, final String pspReference) throws Exception {
+    final UUID kbTransactionId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.PURCHASE);
+    assertAccepted(process(notification(kbTransactionId.toString(), pspReference, HMAC_KEY)));
+    return mockTransaction(
+        kbTransactionId, TransactionType.PURCHASE, TransactionStatus.SUCCESS, null);
+  }
+
+  /** Kill Bill's payment, with the given transactions, and its account. */
+  private Payment mockPayment(final UUID kbPaymentId, final PaymentTransaction... transactions)
+      throws Exception {
+    // Read from the account mock before stubbing: Mockito does not allow it during a stubbing
+    final UUID kbAccountId = account.getId();
+    final Payment payment = Mockito.mock(Payment.class);
+    Mockito.when(payment.getId()).thenReturn(kbPaymentId);
+    Mockito.when(payment.getTransactions()).thenReturn(Arrays.asList(transactions));
+    Mockito.when(
+            paymentApi.getPayment(
+                Mockito.eq(kbPaymentId),
+                Mockito.anyBoolean(),
+                Mockito.anyBoolean(),
+                Mockito.any(),
+                Mockito.any(TenantContext.class)))
+        .thenReturn(payment);
+    Mockito.when(
+            accountUserApi.getAccountById(
+                Mockito.eq(kbAccountId), Mockito.any(TenantContext.class)))
+        .thenReturn(account);
+    return payment;
+  }
+
+  private static PaymentTransaction mockTransaction(
+      final UUID kbTransactionId,
+      final TransactionType transactionType,
+      final TransactionStatus transactionStatus,
+      final String externalKey) {
+    final PaymentTransaction transaction = Mockito.mock(PaymentTransaction.class);
+    Mockito.when(transaction.getId()).thenReturn(kbTransactionId);
+    Mockito.when(transaction.getTransactionType()).thenReturn(transactionType);
+    Mockito.when(transaction.getTransactionStatus()).thenReturn(transactionStatus);
+    Mockito.when(transaction.getExternalKey()).thenReturn(externalKey);
+    return transaction;
+  }
+
+  private static PaymentTransaction chargebackTransaction(
+      final TransactionStatus status, final String externalKey) {
+    return mockTransaction(UUID.randomUUID(), TransactionType.CHARGEBACK, status, externalKey);
+  }
+
+  /** The payment attempt of a chargeback recorded with the invoice payment control plugin. */
+  private static PaymentAttempt invoiceChargebackAttempt(final String externalKey) {
+    final PaymentAttempt attempt = Mockito.mock(PaymentAttempt.class);
+    Mockito.when(attempt.getTransactionType()).thenReturn(TransactionType.CHARGEBACK);
+    Mockito.when(attempt.getTransactionExternalKey()).thenReturn(externalKey);
+    Mockito.when(attempt.getPluginName()).thenReturn("__INVOICE_PAYMENT_CONTROL_PLUGIN__");
+    return attempt;
+  }
+
+  /** A dispute notification of the purchase, with the dispute's pspReference. */
+  private GatewayNotification dispute(
+      final String eventCode, final PaymentTransaction purchase, final String disputeReference)
+      throws Exception {
+    return process(
+        notification(
+            eventCode, true, purchase.getId().toString(), disputeReference, null, HMAC_KEY));
+  }
+
+  private void verifyChargebacks(final UUID kbPaymentId, final String externalKey, final int times)
+      throws Exception {
+    Mockito.verify(paymentApi, Mockito.times(times))
+        .createChargeback(
+            Mockito.eq(account),
+            Mockito.eq(kbPaymentId),
+            Mockito.argThat(amount -> amount.compareTo(new BigDecimal("10")) == 0),
+            Mockito.eq(Currency.USD),
+            Mockito.any(),
+            Mockito.eq(externalKey),
+            Mockito.any());
+  }
+
+  private void verifyChargebackReversals(
+      final UUID kbPaymentId, final String externalKey, final int times) throws Exception {
+    Mockito.verify(paymentApi, Mockito.times(times))
+        .createChargebackReversal(
+            Mockito.eq(account),
+            Mockito.eq(kbPaymentId),
+            Mockito.any(),
+            Mockito.eq(externalKey),
+            Mockito.any());
+  }
+
+  private void verifyInvoiceChargebackReversal(final UUID kbPaymentId, final String externalKey)
+      throws Exception {
+    Mockito.verify(paymentApi)
+        .createChargebackReversalWithPaymentControl(
+            Mockito.eq(account),
+            Mockito.eq(kbPaymentId),
+            Mockito.any(),
+            Mockito.eq(externalKey),
+            Mockito.argThat(TestAdyenNotification::withInvoiceControl),
+            Mockito.any());
+  }
+
+  private void verifyNoInvoiceChargeback() throws Exception {
+    Mockito.verify(paymentApi, Mockito.never())
+        .createChargebackWithPaymentControl(
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any());
+    Mockito.verify(paymentApi, Mockito.never())
+        .createChargebackReversalWithPaymentControl(
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any());
+  }
+
+  private void verifyRefundFailures(
+      final Payment payment,
+      final PaymentTransaction refund,
+      final String lastSuccessPaymentState,
+      final String currentPaymentState,
+      final int times)
+      throws Exception {
+    Mockito.verify(killbillApi.getAdminPaymentApi(), Mockito.times(times))
+        .fixPaymentTransactionState(
+            Mockito.eq(payment),
+            Mockito.eq(refund),
+            Mockito.eq(TransactionStatus.PAYMENT_FAILURE),
+            Mockito.eq(lastSuccessPaymentState),
+            Mockito.eq(currentPaymentState),
+            Mockito.any(),
+            Mockito.any());
+  }
+
+  /** The refund row is failed, with its pspReference kept and the event code as error code. */
+  private void assertRefundFailed(
+      final UUID kbRefundId, final String pspReference, final String errorCode) throws Exception {
+    final AdyenResponsesRecord record =
+        dao.getResponseFromMerchantReference(kbRefundId.toString());
+    Assert.assertEquals(record.getTransactionStatus(), PaymentPluginStatus.ERROR.name());
+    Assert.assertEquals(record.getPspReference(), pspReference);
+    Assert.assertEquals(record.getPspErrorCodes(), errorCode);
+  }
+
+  private static boolean withInvoiceControl(final PaymentOptions paymentOptions) {
+    return paymentOptions != null
+        && Arrays.asList("__INVOICE_PAYMENT_CONTROL_PLUGIN__")
+            .equals(paymentOptions.getPaymentControlPluginNames());
   }
 
   /** An AUTHORISATION notification, signed with the given key (no signature when null). */
@@ -316,9 +849,23 @@ public class TestAdyenNotification extends TestBase {
       final String originalReference,
       final String hmacKey)
       throws Exception {
+    return notification(
+        eventCode, success, merchantReference, pspReference, originalReference, "", hmacKey);
+  }
+
+  /** A notification with a reason, signed with the given key (no signature when null). */
+  private static String notification(
+      final String eventCode,
+      final boolean success,
+      final String merchantReference,
+      final String pspReference,
+      final String originalReference,
+      final String reason,
+      final String hmacKey)
+      throws Exception {
     final String unsigned =
         notificationJson(
-            eventCode, success, merchantReference, pspReference, originalReference, "");
+            eventCode, success, merchantReference, pspReference, originalReference, reason, "");
     if (hmacKey == null) {
       return unsigned;
     }
@@ -330,6 +877,7 @@ public class TestAdyenNotification extends TestBase {
         merchantReference,
         pspReference,
         originalReference,
+        reason,
         new HMACValidator().calculateHMAC(item, hmacKey));
   }
 
@@ -339,6 +887,7 @@ public class TestAdyenNotification extends TestBase {
       final String merchantReference,
       final String pspReference,
       final String originalReference,
+      final String reason,
       final String hmacSignature) {
     final String additionalData =
         hmacSignature.isEmpty() ? "{}" : "{\"hmacSignature\":\"" + hmacSignature + "\"}";
@@ -357,7 +906,9 @@ public class TestAdyenNotification extends TestBase {
         + "\"paymentMethod\":\"visa\","
         + "\"pspReference\":\""
         + pspReference
-        + "\",\"reason\":\"\",\"success\":\""
+        + "\",\"reason\":\""
+        + reason
+        + "\",\"success\":\""
         + success
         + "\"}}]}";
   }
