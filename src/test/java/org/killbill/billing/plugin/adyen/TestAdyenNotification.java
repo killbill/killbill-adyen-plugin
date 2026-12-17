@@ -576,6 +576,51 @@ public class TestAdyenNotification extends TestBase {
     verifyRefundFailures(payment, refund, "PURCHASE_SUCCESS", "REFUND_FAILED", 0);
   }
 
+  @Test(groups = "integration")
+  public void testFailureOfARefundAfterAChargebackReversal() throws Exception {
+    useHmacKey(HMAC_KEY);
+    final UUID kbPaymentId = UUID.randomUUID();
+    final PaymentTransaction purchase = addProcessedPurchase(kbPaymentId, "PSP0000000000023");
+    final UUID kbRefundId =
+        addPendingTransaction(kbPaymentId, UUID.randomUUID(), TransactionType.REFUND);
+    final PaymentTransaction refund =
+        mockTransaction(kbRefundId, TransactionType.REFUND, TransactionStatus.SUCCESS, null);
+    final PaymentTransaction chargeback =
+        chargebackTransaction(TransactionStatus.SUCCESS, "DSP0000000000023");
+    final PaymentTransaction reversedChargeback =
+        chargebackTransaction(TransactionStatus.PAYMENT_FAILURE, "DSP0000000000023");
+    final Payment payment =
+        mockPayment(kbPaymentId, purchase, refund, chargeback, reversedChargeback);
+
+    assertAccepted(
+        process(
+            notification(
+                "REFUND_FAILED",
+                true,
+                kbRefundId.toString(),
+                "RFF0000000000023",
+                "PSP0000000000023",
+                HMAC_KEY)));
+    // Kill Bill keeps CHARGEBACK_FAILED as the payment's state after a chargeback reversal
+    verifyRefundFailures(payment, refund, "CHARGEBACK_FAILED", "CHARGEBACK_FAILED", 1);
+  }
+
+  @Test(groups = "integration")
+  public void testResultUpdateDoesNotSetAFailedRefundBack() throws Exception {
+    final UUID kbRefundId =
+        addPendingTransaction(UUID.randomUUID(), UUID.randomUUID(), TransactionType.REFUND);
+    dao.updateResponseAsFailed(
+        kbRefundId, "REFUND_FAILED", "Refund could not be processed", context.getTenantId());
+
+    // A REFUND notification read before the failure was recorded, updating the row after it
+    final ProcessorOutputDTO result = new ProcessorOutputDTO();
+    result.setPspReferenceCode("RFD0000000000024");
+    result.setStatus(PaymentPluginStatus.PROCESSED);
+    dao.updateResponse(kbRefundId, result, context.getTenantId());
+
+    assertRefundFailed(kbRefundId, null, "REFUND_FAILED");
+  }
+
   private GatewayNotification process(final String body) throws Exception {
     return adyenPaymentPluginApi.processNotification(body, null, context);
   }

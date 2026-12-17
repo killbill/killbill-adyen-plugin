@@ -106,10 +106,9 @@ public class AdyenPaymentPluginApi
           TransactionType.VOID.name(), NotificationRequestItem.EVENT_CODE_CANCEL_OR_REFUND);
   // Notifications that are not a transaction's result but are recorded in Kill Bill (#159): a
   // chargeback of a purchase and its reversal, and a refund that fails after Adyen accepted it
+  // (see AdyenDao.REFUND_FAILURE_EVENT_CODES)
   private static final String CHARGEBACK = "CHARGEBACK";
   private static final String CHARGEBACK_REVERSED = "CHARGEBACK_REVERSED";
-  private static final List<String> REFUND_FAILURE_EVENT_CODES =
-      List.of("REFUND_FAILED", "REFUNDED_REVERSED");
   // Kill Bill's invoice payment control plugin: a chargeback made with it also updates the invoice
   private static final String INVOICE_PAYMENT_CONTROL_PLUGIN =
       "__INVOICE_PAYMENT_CONTROL_PLUGIN__";
@@ -998,7 +997,7 @@ public class AdyenPaymentPluginApi
 
   // List.of does not accept null in contains
   private static boolean isRefundFailureEvent(final String eventCode) {
-    return eventCode != null && REFUND_FAILURE_EVENT_CODES.contains(eventCode);
+    return eventCode != null && AdyenDao.REFUND_FAILURE_EVENT_CODES.contains(eventCode);
   }
 
   /** Returns the payment's chargeback when it is in effect (not reversed), otherwise null. */
@@ -1189,11 +1188,35 @@ public class AdyenPaymentPluginApi
   private static String getCurrentPaymentState(final Payment payment, final UUID kbRefundId) {
     final List<PaymentTransaction> transactions = payment.getTransactions();
     final PaymentTransaction last = transactions.get(transactions.size() - 1);
-    if (kbRefundId.equals(last.getId())) {
-      return "REFUND_FAILED";
+    return kbRefundId.equals(last.getId()) ? "REFUND_FAILED" : getState(last);
+  }
+
+  /**
+   * Returns the payment's last successful state without the failed refund: the state of the last
+   * other transaction that Kill Bill counts as successful, that is a successful transaction or any
+   * chargeback (a reversed chargeback leaves CHARGEBACK_FAILED), or null when there is none.
+   */
+  private static String getLastSuccessPaymentState(
+      final Payment payment, final UUID kbTransactionId) {
+    final List<PaymentTransaction> transactions = payment.getTransactions();
+    for (int i = transactions.size() - 1; i >= 0; i--) {
+      final PaymentTransaction transaction = transactions.get(i);
+      if (!kbTransactionId.equals(transaction.getId())
+          && (TransactionStatus.SUCCESS == transaction.getTransactionStatus()
+              || TransactionType.CHARGEBACK == transaction.getTransactionType())) {
+        return getState(transaction);
+      }
     }
+    return null;
+  }
+
+  /**
+   * Returns Kill Bill's payment state for the transaction: its type (AUTH for AUTHORIZE) followed
+   * by SUCCESS, PENDING, FAILED (payment failure) or ERRORED (plugin failure or unknown).
+   */
+  private static String getState(final PaymentTransaction transaction) {
     final String suffix;
-    switch (last.getTransactionStatus()) {
+    switch (transaction.getTransactionStatus()) {
       case SUCCESS:
         suffix = "SUCCESS";
         break;
@@ -1207,30 +1230,8 @@ public class AdyenPaymentPluginApi
         suffix = "ERRORED";
         break;
     }
-    return toStatePrefix(last.getTransactionType()) + "_" + suffix;
-  }
-
-  /** Kill Bill's payment states are named after the transaction type, with AUTH for AUTHORIZE. */
-  private static String toStatePrefix(final TransactionType transactionType) {
-    return transactionType == TransactionType.AUTHORIZE ? "AUTH" : transactionType.name();
-  }
-
-  /**
-   * Returns the state of the payment's last successful transaction other than the given one (for
-   * example PURCHASE_SUCCESS), which Kill Bill keeps as the payment's last successful state, or
-   * null when there is none.
-   */
-  private static String getLastSuccessPaymentState(
-      final Payment payment, final UUID kbTransactionId) {
-    final List<PaymentTransaction> transactions = payment.getTransactions();
-    for (int i = transactions.size() - 1; i >= 0; i--) {
-      final PaymentTransaction transaction = transactions.get(i);
-      if (!kbTransactionId.equals(transaction.getId())
-          && TransactionStatus.SUCCESS == transaction.getTransactionStatus()) {
-        return toStatePrefix(transaction.getTransactionType()) + "_SUCCESS";
-      }
-    }
-    return null;
+    final TransactionType type = transaction.getTransactionType();
+    return (type == TransactionType.AUTHORIZE ? "AUTH" : type.name()) + "_" + suffix;
   }
 
   /**

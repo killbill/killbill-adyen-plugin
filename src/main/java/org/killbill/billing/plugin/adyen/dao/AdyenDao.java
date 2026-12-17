@@ -53,6 +53,11 @@ public class AdyenDao
     extends PluginPaymentDao<
         AdyenResponsesRecord, AdyenResponses, AdyenPaymentMethodsRecord, AdyenPaymentMethods> {
 
+  // Notifications that fail a refund after Adyen accepted it: their event code is kept in
+  // psp_error_codes, and the refund stays failed whatever result notification comes later
+  public static final List<String> REFUND_FAILURE_EVENT_CODES =
+      List.of("REFUND_FAILED", "REFUNDED_REVERSED");
+
   public AdyenDao(final DataSource dataSource) throws SQLException {
     super(ADYEN_RESPONSES, ADYEN_PAYMENT_METHODS, dataSource);
     // Save space in the database
@@ -169,6 +174,13 @@ public class AdyenDao
                     ADYEN_RESPONSES.KB_PAYMENT_TRANSACTION_ID.equal(
                         kbPaymentTransactionId.toString()))
                 .and(ADYEN_RESPONSES.KB_TENANT_ID.equal(tenantId.toString()))
+                // Checked in the same statement, so that a result notification processed at the
+                // same time as a refund failure cannot set the failed refund back
+                .and(
+                    ADYEN_RESPONSES
+                        .PSP_ERROR_CODES
+                        .isNull()
+                        .or(ADYEN_RESPONSES.PSP_ERROR_CODES.notIn(REFUND_FAILURE_EVENT_CODES)))
                 .execute();
             return null;
           }
