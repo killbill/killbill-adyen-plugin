@@ -152,8 +152,8 @@ public class AdyenPaymentPluginApi
                 record.getAmount(),
                 record.getCurrency() != null ? Currency.valueOf(record.getCurrency()) : null,
                 PaymentPluginStatus.valueOf(record.getTransactionStatus()),
-                null,
-                null,
+                record.getRefusalReason(),
+                record.getPspErrorCodes(),
                 record.getSessionId(),
                 null,
                 DateTime.parse(record.getCreatedDate().toString()),
@@ -352,9 +352,7 @@ public class AdyenPaymentPluginApi
       return AdyenPaymentTransactionInfoPlugin.cancelPaymentTransactionInfoPlugin(
           TransactionType.PURCHASE, "[purchasePayment]  encountered a database error ");
     }
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
             adyenConfigurationHandler, mergedProperties, kbPaymentMethodId, kbAccountId);
@@ -373,8 +371,11 @@ public class AdyenPaymentPluginApi
     if (mergedProperties.get(IS_CHECKOUT) != null
         && mergedProperties.get(IS_CHECKOUT).equals("true")) {
       outputDTO = gatewayProcessor.processPayment(input);
-      formFields.add(
-          new PluginProperty(SESSION_DATA, outputDTO.getAdditionalData().get(SESSION_DATA), false));
+      if (outputDTO.getAdditionalData() != null) {
+        formFields.add(
+            new PluginProperty(
+                SESSION_DATA, outputDTO.getAdditionalData().get(SESSION_DATA), false));
+      }
     } else {
       input.setRecurringData(getStoredToken(paymentMethodRecord));
       // Adyen only accepts a stored token with the shopperReference it was stored under. For
@@ -384,6 +385,7 @@ public class AdyenPaymentPluginApi
       input.setKbAccountId(getShopperReference(paymentMethodRecord, kbAccountId));
       outputDTO = gatewayProcessor.processOneTimePayment(input);
     }
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     AdyenResponsesRecord adyenRecord = null;
     try {
@@ -395,7 +397,7 @@ public class AdyenPaymentPluginApi
               TransactionType.PURCHASE,
               amount,
               currency,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -411,14 +413,28 @@ public class AdyenPaymentPluginApi
         TransactionType.PURCHASE,
         amount,
         currency,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),
         DateTime.now(),
         formFields);
+  }
+
+  /**
+   * Status of a transaction just sent to Adyen: CANCELED when Adyen refused the request (nothing
+   * was created on Adyen's side, see #165), otherwise PENDING until Adyen's webhook arrives.
+   */
+  private static PaymentPluginStatus initialStatus(final ProcessorOutputDTO outputDTO) {
+    return outputDTO.getStatus() != null ? outputDTO.getStatus() : PaymentPluginStatus.PENDING;
+  }
+
+  /** The processor that sends this tenant's requests to Adyen (overridden in tests). */
+  @VisibleForTesting
+  protected GatewayProcessor getGatewayProcessor(final UUID kbTenantId) {
+    return GatewayProcessorFactory.get(adyenConfigurationHandler.getConfigurable(kbTenantId));
   }
 
   /**
@@ -474,9 +490,7 @@ public class AdyenPaymentPluginApi
     }
 
     final Map<String, String> mergedProperties = PluginProperties.toStringMap(properties);
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
 
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
@@ -486,6 +500,7 @@ public class AdyenPaymentPluginApi
     input.setKbTransactionId(kbTransactionId.toString());
 
     ProcessorOutputDTO outputDTO = gatewayProcessor.voidPayment(input);
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     try {
       adyenRecord =
@@ -496,7 +511,7 @@ public class AdyenPaymentPluginApi
               TransactionType.VOID,
               null,
               null,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -510,9 +525,9 @@ public class AdyenPaymentPluginApi
         TransactionType.VOID,
         null,
         null,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),
@@ -561,9 +576,7 @@ public class AdyenPaymentPluginApi
     }
 
     final Map<String, String> mergedProperties = PluginProperties.toStringMap(properties);
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
 
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
@@ -573,6 +586,7 @@ public class AdyenPaymentPluginApi
     input.setKbTransactionId(kbTransactionId.toString());
     input.setCurrency(currency);
     ProcessorOutputDTO outputDTO = gatewayProcessor.refundPayment(input);
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     try {
       adyenRecord =
@@ -583,7 +597,7 @@ public class AdyenPaymentPluginApi
               TransactionType.REFUND,
               amount,
               currency,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -597,9 +611,9 @@ public class AdyenPaymentPluginApi
         TransactionType.REFUND,
         amount,
         currency,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),

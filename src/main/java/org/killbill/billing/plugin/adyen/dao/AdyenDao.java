@@ -238,6 +238,8 @@ public class AdyenDao
                               ADYEN_RESPONSES.AMOUNT,
                               ADYEN_RESPONSES.CURRENCY,
                               ADYEN_RESPONSES.ADDITIONAL_DATA,
+                              ADYEN_RESPONSES.PSP_ERROR_CODES,
+                              ADYEN_RESPONSES.REFUSAL_REASON,
                               ADYEN_RESPONSES.CREATED_DATE,
                               ADYEN_RESPONSES.KB_TENANT_ID)
                           .values(
@@ -253,6 +255,8 @@ public class AdyenDao
                               outputDTO.getAdditionalData() != null
                                   ? (asString(outputDTO.getAdditionalData()))
                                   : null,
+                              outputDTO.getGatewayErrorCode(),
+                              outputDTO.getGatewayError(),
                               toLocalDateTime(DateTime.now()),
                               tenantId.toString())
                           .execute();

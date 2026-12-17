@@ -132,7 +132,7 @@ public class AdyenResponses extends TableImpl<AdyenResponsesRecord> {
   public final TableField<AdyenResponsesRecord, String> REFUSAL_REASON =
       createField(
           DSL.name("refusal_reason"),
-          SQLDataType.VARCHAR(64).defaultValue(DSL.inline("NULL", SQLDataType.VARCHAR)),
+          SQLDataType.CLOB.defaultValue(DSL.inline("NULL", SQLDataType.CLOB)),
           this,
           "");
 
