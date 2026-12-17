@@ -31,6 +31,10 @@ In 0.11.x, the Java EE `javax` namespace is replaced by the `jakarta` namespace.
 
 **Change in 0.12.0:** payments with a stored token are sent to Adyen with `recurringProcessingModel=Subscription` by default (earlier versions always sent `CardOnFile`), and new tokens are stored for the same model. To keep the previous behaviour, set `org.killbill.billing.plugin.adyen.recurringProcessingModel=CardOnFile` (see the configuration below).
 
+**Change in 0.12.0:** a payment, refund or void that Adyen refuses (HTTP 4xx, for example an invalid API key, an invalid field or a missing token), or that could not be sent, is now recorded as `PLUGIN_FAILURE` with Adyen's error code and message. Earlier versions recorded it as `PENDING`, where it stayed, as no notification follows a refused request. A checkout session that cannot be created now makes `/plugins/adyen-plugin/checkout` return the error. See [Payment status after an Adyen notification](#payment-status-after-an-adyen-notification). Existing databases need the `refusal_reason` column enlarged (see [Requirements](#requirements)).
+
+**Change in 0.12.0:** Adyen chargebacks are recorded in Kill Bill again, as before the Adyen Checkout rewrite (0.9.0): a `CHARGEBACK` notification creates a chargeback on the payment, `CHARGEBACK_REVERSED` reverses it, and `REFUND_FAILED` / `REFUNDED_REVERSED` mark the refund as failed. By default a chargeback does not change the invoice; set `invoicePaymentEnabled=true` to update it too (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)).
+
 
 ## Requirements
 
@@ -38,6 +42,11 @@ The plugin needs a database and does not create its tables automatically. Before
 
 * MySQL: run [ddl.sql](src/main/resources/ddl.sql).
 * PostgreSQL: run [ddl-postgresql.sql](src/main/resources/ddl-postgresql.sql) first to create the required domains, then run [ddl.sql](src/main/resources/ddl.sql) to create the tables.
+
+When upgrading an existing installation to 0.12.0, enlarge the `refusal_reason` column of `adyen_responses`, which now keeps Adyen's full error message:
+
+* MySQL: run [V20261217090000__enlarge_adyen_responses_refusal_reason.sql](src/main/resources/migration/V20261217090000__enlarge_adyen_responses_refusal_reason.sql).
+* PostgreSQL: run `alter table adyen_responses alter column refusal_reason type text;`
 
 ## Build
 
@@ -98,6 +107,7 @@ Where:
 * enviroment (spelled this way in the property name): environment to use. Possible values are `TEST`/`LIVE`. The default value is `TEST`
 * liveEndpointUrlPrefix: required when `enviroment=LIVE`, ignored for `TEST`. Your merchant-specific live endpoint prefix, shown in the Adyen Customer Area under **Developers** > **API URLs** (for example `1797a841fbb37ca7-AdyenDemo`, without `https://` or `-checkout-live.adyenpayments.com`). It can also be set with the `ADYEN_LIVE_ENDPOINT_URL_PREFIX` environment variable. The plugin then calls `https://<prefix>-checkout-live.adyenpayments.com/checkout`. If it is missing, a warning naming the tenant is logged when the configuration is loaded or uploaded, and LIVE calls fail with an error asking for it
 * recurringProcessingModel: optional. The Adyen `recurringProcessingModel` sent when a payment method is stored (with `shopperInteraction=Ecommerce`, as the shopper is present) and for later payments with the stored token (with `shopperInteraction=ContAuth`, as Kill Bill starts them without the shopper). Possible values are `Subscription` (payments on a fixed schedule, for a fixed or variable amount, such as invoices charged on each billing cycle), `UnscheduledCardOnFile` (payments on a non-fixed schedule, such as automatic top-ups) and `CardOnFile` (payments started by the shopper with the stored details). The default value is `Subscription`. It can also be set with the `ADYEN_RECURRING_PROCESSING_MODEL` environment variable, and overridden for a single payment (see [Recurring processing model of a single payment](#recurring-processing-model-of-a-single-payment)). An unsupported value is logged as a warning naming the tenant when the configuration is loaded or uploaded, and storing a payment method or paying with a stored token then fails with an error listing the supported values
+* invoicePaymentEnabled: optional, `false` by default. Decides whether an Adyen chargeback recorded in Kill Bill (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)) also updates the invoice. With `false`, the chargeback is recorded on the payment only, and the invoice stays as it is. With `true`, a chargeback of a payment linked to an invoice also updates the invoice (it gets a `CHARGED_BACK` invoice payment, and the disputed amount is due again); a payment not linked to an invoice gets the chargeback on the payment only. It can also be set with the `ADYEN_INVOICE_PAYMENT_ENABLED` environment variable
 * username / password: a Kill Bill user login (for example `admin` / `password`). The `/checkout` servlet uses these to authenticate against Kill Bill when it creates the first payment. They are not the webhook Basic Authentication credentials from step 4b; the plugin does not check those
 
 For the LIVE environment, set `enviroment` to `LIVE`, use your LIVE API key, merchant account and HMAC key, and add the live endpoint URL prefix:
@@ -135,7 +145,19 @@ The override only applies to payments made through one of these API calls. Invoi
 
 ## Payment status after an Adyen notification
 
-Payments and refunds are recorded as `PENDING` when they are sent to Adyen. When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
+Payments and refunds are recorded as `PENDING` when they are sent to Adyen, except when Adyen refuses the request:
+
+| Adyen's answer to the request | Status in Kill Bill |
+| --- | --- |
+| Accepted | `PENDING`, until Adyen's notification arrives (see below). |
+| Refused, HTTP 4xx (for example an invalid API key, an invalid field or a missing token), or the request could not be sent | `PLUGIN_FAILURE`, with Adyen's error code and message as the transaction's gateway error code and message. Nothing was created on Adyen's side and no notification will follow. Invoice payments are retried on Kill Bill's plugin failure schedule. |
+| No answer (network error, timeout) or HTTP 5xx | `PENDING`: the request may have reached Adyen, and Adyen's notification settles it. |
+
+For a checkout session (`/plugins/adyen-plugin/checkout`), any failure to create the session is reported as `PLUGIN_FAILURE`, and the call returns the error: without a session, the shopper cannot pay.
+
+The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses`, and returns them in the plugin's payment information, as for the response to the request.
+
+When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 
 1. Validates the HMAC signature, stores the notification in the `adyen_notifications` table and, when the notification is the result of the transaction, updates the transaction in the `adyen_responses` table (its `psp_reference` and `transaction_status`).
 2. Stores the recurring token on the payment method, if Adyen sent one.
@@ -149,7 +171,7 @@ The result notification of each transaction is:
 | `REFUND` | `REFUND` |
 | `VOID` | `CANCEL_OR_REFUND` (the plugin sends voids to Adyen's `/reversals` endpoint) |
 
-Any other notification Adyen sends for a transaction, such as the dispute notifications (`NOTIFICATION_OF_CHARGEBACK`, `CHARGEBACK`, ...), `CAPTURE`, `OFFER_CLOSED`, `REFUND_FAILED` or `REFUNDED_REVERSED`, is only stored in `adyen_notifications`: the transaction keeps its own `psp_reference` and `transaction_status`.
+Any other notification Adyen sends for a transaction, such as the dispute notifications (`NOTIFICATION_OF_CHARGEBACK`, `CHARGEBACK`, ...), `CAPTURE`, `OFFER_CLOSED`, `REFUND_FAILED` or `REFUNDED_REVERSED`, is stored in `adyen_notifications`, and the transaction keeps its own `psp_reference`. Chargebacks and late refund failures are also recorded in Kill Bill (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)); the other notifications leave the transaction as it is.
 
 Failed notifications, and successful ones whose immediate reconciliation fails (the error is logged), are handled by the Kill Bill Janitor. Leaving failures to the Janitor keeps the payment retry schedule of invoice payments. By default the Janitor checks `PENDING` transactions 1 hour after the payment and again 1 day after that. The delays can be shortened with the `org.killbill.payment.janitor.pending.retries` property, for example:
 
@@ -159,12 +181,26 @@ org.killbill.payment.janitor.pending.retries=5m,15m,1h,1d
 
 See the [payment user guide](https://docs.killbill.io/latest/userguide_payment.html) for details.
 
+
 ### Payment references
 
 When a payment is retrieved with its plugin information (`withPluginInfo=true`, or in Kaui), each transaction has two references:
 
 * First payment reference: the checkout session ID for a payment created through `/plugins/adyen-plugin/checkout`, otherwise the PSP reference Adyen returned when the plugin sent the transaction.
 * Second payment reference: the PSP reference from the transaction's result notification. It stays empty until the notification arrives, and for a request that Adyen rejects straight away (`PLUGIN_FAILURE`), which gets no notification.
+
+### Chargebacks and late refund failures
+
+The plugin records these notifications in Kill Bill when Adyen sends them with `success` set to `true`:
+
+| Notification | Change in Kill Bill |
+| --- | --- |
+| `CHARGEBACK`, for a purchase | A `CHARGEBACK` transaction for the disputed amount and currency of the notification, with the dispute's `pspReference` as external key. With `invoicePaymentEnabled=true` and a payment linked to an invoice, the invoice is updated too (see [Configuration](#configuration)). |
+| `CHARGEBACK_REVERSED`, for a purchase | The chargeback the plugin recorded for the dispute is reversed: a failed `CHARGEBACK` transaction with the same external key. If the chargeback updated the invoice, the reversal does too and the invoice is paid again, whatever the current `invoicePaymentEnabled` value. A chargeback recorded another way (for example through the Kill Bill API) is not reversed by the plugin. |
+| `REFUND_FAILED` or `REFUNDED_REVERSED`, for a refund | The refund becomes `PAYMENT_FAILURE`, with the event code as gateway error code and Adyen's `reason` as gateway error message. The payment keeps the state of a newer transaction, if any. In `adyen_responses`, the refund keeps its `psp_reference`, its `transaction_status` becomes `ERROR`, and the event code and reason are kept in `psp_error_codes` and `refusal_reason`. The invoice is not changed. |
+
+Kill Bill records one chargeback per payment: a `CHARGEBACK` is ignored while the payment is charged back, and `SECOND_CHARGEBACK` and `NOTIFICATION_OF_CHARGEBACK` are only stored. A notification that Adyen sends again changes nothing more: a dispute already recorded is not recorded again, even after its reversal, and a refund failed by `REFUND_FAILED` or `REFUNDED_REVERSED` stays failed if Adyen sends its `REFUND` notification again. If Kill Bill cannot record the change, the plugin answers with HTTP `500`, so that Adyen sends the notification again.
+
 
 ### Response to Adyen
 

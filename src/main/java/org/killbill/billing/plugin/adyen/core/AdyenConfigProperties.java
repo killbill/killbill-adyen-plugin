@@ -40,6 +40,7 @@ public class AdyenConfigProperties {
           + " org.killbill.billing.plugin.adyen.liveEndpointUrlPrefix"
           + " (or the ADYEN_LIVE_ENDPOINT_URL_PREFIX environment variable)";
   public static final String ADYEN_RECURRING_PROCESSING_MODEL = "ADYEN_RECURRING_PROCESSING_MODEL";
+  public static final String ADYEN_INVOICE_PAYMENT_ENABLED = "ADYEN_INVOICE_PAYMENT_ENABLED";
 
   /** Adyen recurringProcessingModel values supported for payments with a stored token. */
   private static final List<String> RECURRING_PROCESSING_MODELS =
@@ -65,6 +66,7 @@ public class AdyenConfigProperties {
   private String enviroment;
   private String liveEndpointUrlPrefix;
   private String recurringProcessingModel;
+  private String invoicePaymentEnabled;
 
   private String username;
 
@@ -82,6 +84,7 @@ public class AdyenConfigProperties {
     this.liveEndpointUrlPrefix = properties.getProperty(PROPERTY_PREFIX + "liveEndpointUrlPrefix");
     this.recurringProcessingModel =
         properties.getProperty(PROPERTY_PREFIX + "recurringProcessingModel");
+    this.invoicePaymentEnabled = properties.getProperty(PROPERTY_PREFIX + "invoicePaymentEnabled");
     this.username = properties.getProperty(PROPERTY_PREFIX + "username");
     this.password = properties.getProperty(PROPERTY_PREFIX + "password");
   }
@@ -209,6 +212,20 @@ public class AdyenConfigProperties {
   /** Returns true when the configured recurringProcessingModel is not a supported value. */
   public boolean isRecurringProcessingModelInvalid() {
     return getRecurringProcessingModel() == null;
+  }
+
+  /**
+   * Returns true when a chargeback of a payment linked to an invoice also updates the invoice
+   * (Kill Bill records it with the invoice payment control plugin). False by default: chargebacks
+   * are recorded on the payment only.
+   */
+  public boolean isInvoicePaymentEnabled() {
+    String value = invoicePaymentEnabled;
+    if (value == null || value.trim().isEmpty()) {
+      value = getClient(ADYEN_INVOICE_PAYMENT_ENABLED, null);
+    }
+
+    return value != null && Boolean.parseBoolean(value.trim());
   }
 
   private String getClient(String envKey, String defaultValue) {

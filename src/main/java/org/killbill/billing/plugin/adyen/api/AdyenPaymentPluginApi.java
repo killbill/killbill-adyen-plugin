@@ -37,12 +37,22 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.joda.time.DateTime;
+import org.killbill.billing.ErrorCode;
+import org.killbill.billing.account.api.Account;
+import org.killbill.billing.account.api.AccountApiException;
 import org.killbill.billing.catalog.api.Currency;
+import org.killbill.billing.invoice.api.InvoiceApiException;
 import org.killbill.billing.osgi.libs.killbill.OSGIConfigPropertiesService;
 import org.killbill.billing.osgi.libs.killbill.OSGIKillbillAPI;
 import org.killbill.billing.payment.api.Payment;
+import org.killbill.billing.payment.api.PaymentApi;
+import org.killbill.billing.payment.api.PaymentApiException;
+import org.killbill.billing.payment.api.PaymentAttempt;
 import org.killbill.billing.payment.api.PaymentMethodPlugin;
+import org.killbill.billing.payment.api.PaymentOptions;
+import org.killbill.billing.payment.api.PaymentTransaction;
 import org.killbill.billing.payment.api.PluginProperty;
+import org.killbill.billing.payment.api.TransactionStatus;
 import org.killbill.billing.payment.api.TransactionType;
 import org.killbill.billing.payment.plugin.api.GatewayNotification;
 import org.killbill.billing.payment.plugin.api.HostedPaymentPageFormDescriptor;
@@ -63,6 +73,7 @@ import org.killbill.billing.plugin.adyen.dao.gen.tables.records.AdyenPaymentMeth
 import org.killbill.billing.plugin.adyen.dao.gen.tables.records.AdyenResponsesRecord;
 import org.killbill.billing.plugin.api.PluginCallContext;
 import org.killbill.billing.plugin.api.PluginProperties;
+import org.killbill.billing.plugin.api.core.PluginPaymentOptions;
 import org.killbill.billing.plugin.api.payment.PluginGatewayNotification;
 import org.killbill.billing.plugin.api.payment.PluginPaymentPluginApi;
 import org.killbill.billing.util.callcontext.CallContext;
@@ -93,6 +104,10 @@ public class AdyenPaymentPluginApi
           TransactionType.PURCHASE.name(), NotificationRequestItem.EVENT_CODE_AUTHORISATION,
           TransactionType.REFUND.name(), NotificationRequestItem.EVENT_CODE_REFUND,
           TransactionType.VOID.name(), NotificationRequestItem.EVENT_CODE_CANCEL_OR_REFUND);
+  private static final String CHARGEBACK = "CHARGEBACK";
+  private static final String CHARGEBACK_REVERSED = "CHARGEBACK_REVERSED";
+  private static final String INVOICE_PAYMENT_CONTROL_PLUGIN =
+      "__INVOICE_PAYMENT_CONTROL_PLUGIN__";
   public static final String ENABLE_RECURRING = "enableRecurring";
   // Token and shopper reference of a payment method tokenised outside the plugin (for example in
   // the merchant's own Adyen /sessions call), passed as plugin properties on addPaymentMethod.
@@ -152,8 +167,8 @@ public class AdyenPaymentPluginApi
                 record.getAmount(),
                 record.getCurrency() != null ? Currency.valueOf(record.getCurrency()) : null,
                 PaymentPluginStatus.valueOf(record.getTransactionStatus()),
-                null,
-                null,
+                record.getRefusalReason(),
+                record.getPspErrorCodes(),
                 record.getSessionId(),
                 record.getPspReference(),
                 DateTime.parse(record.getCreatedDate().toString()),
@@ -352,9 +367,7 @@ public class AdyenPaymentPluginApi
       return AdyenPaymentTransactionInfoPlugin.cancelPaymentTransactionInfoPlugin(
           TransactionType.PURCHASE, "[purchasePayment]  encountered a database error ");
     }
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
             adyenConfigurationHandler, mergedProperties, kbPaymentMethodId, kbAccountId);
@@ -373,8 +386,11 @@ public class AdyenPaymentPluginApi
     if (mergedProperties.get(IS_CHECKOUT) != null
         && mergedProperties.get(IS_CHECKOUT).equals("true")) {
       outputDTO = gatewayProcessor.processPayment(input);
-      formFields.add(
-          new PluginProperty(SESSION_DATA, outputDTO.getAdditionalData().get(SESSION_DATA), false));
+      if (outputDTO.getAdditionalData() != null) {
+        formFields.add(
+            new PluginProperty(
+                SESSION_DATA, outputDTO.getAdditionalData().get(SESSION_DATA), false));
+      }
     } else {
       input.setRecurringData(getStoredToken(paymentMethodRecord));
       // Adyen only accepts a stored token with the shopperReference it was stored under. For
@@ -384,6 +400,7 @@ public class AdyenPaymentPluginApi
       input.setKbAccountId(getShopperReference(paymentMethodRecord, kbAccountId));
       outputDTO = gatewayProcessor.processOneTimePayment(input);
     }
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     AdyenResponsesRecord adyenRecord = null;
     try {
@@ -395,7 +412,7 @@ public class AdyenPaymentPluginApi
               TransactionType.PURCHASE,
               amount,
               currency,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -411,14 +428,28 @@ public class AdyenPaymentPluginApi
         TransactionType.PURCHASE,
         amount,
         currency,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),
         DateTime.now(),
         formFields);
+  }
+
+  /**
+   * Status of a transaction just sent to Adyen: CANCELED when Adyen refused the request (nothing
+   * was created on Adyen's side, see #165), otherwise PENDING until Adyen's webhook arrives.
+   */
+  private static PaymentPluginStatus initialStatus(final ProcessorOutputDTO outputDTO) {
+    return outputDTO.getStatus() != null ? outputDTO.getStatus() : PaymentPluginStatus.PENDING;
+  }
+
+  /** The processor that sends this tenant's requests to Adyen (overridden in tests). */
+  @VisibleForTesting
+  protected GatewayProcessor getGatewayProcessor(final UUID kbTenantId) {
+    return GatewayProcessorFactory.get(adyenConfigurationHandler.getConfigurable(kbTenantId));
   }
 
   /**
@@ -474,9 +505,7 @@ public class AdyenPaymentPluginApi
     }
 
     final Map<String, String> mergedProperties = PluginProperties.toStringMap(properties);
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
 
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
@@ -486,6 +515,7 @@ public class AdyenPaymentPluginApi
     input.setKbTransactionId(kbTransactionId.toString());
 
     ProcessorOutputDTO outputDTO = gatewayProcessor.voidPayment(input);
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     try {
       adyenRecord =
@@ -496,7 +526,7 @@ public class AdyenPaymentPluginApi
               TransactionType.VOID,
               null,
               null,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -510,9 +540,9 @@ public class AdyenPaymentPluginApi
         TransactionType.VOID,
         null,
         null,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),
@@ -561,9 +591,7 @@ public class AdyenPaymentPluginApi
     }
 
     final Map<String, String> mergedProperties = PluginProperties.toStringMap(properties);
-    GatewayProcessor gatewayProcessor =
-        GatewayProcessorFactory.get(
-            adyenConfigurationHandler.getConfigurable(context.getTenantId()));
+    GatewayProcessor gatewayProcessor = getGatewayProcessor(context.getTenantId());
 
     ProcessorInputDTO input =
         gatewayProcessor.validateData(
@@ -573,6 +601,7 @@ public class AdyenPaymentPluginApi
     input.setKbTransactionId(kbTransactionId.toString());
     input.setCurrency(currency);
     ProcessorOutputDTO outputDTO = gatewayProcessor.refundPayment(input);
+    final PaymentPluginStatus status = initialStatus(outputDTO);
 
     try {
       adyenRecord =
@@ -583,7 +612,7 @@ public class AdyenPaymentPluginApi
               TransactionType.REFUND,
               amount,
               currency,
-              PaymentPluginStatus.PENDING,
+              status,
               outputDTO.getFirstPaymentReferenceId(),
               outputDTO,
               context.getTenantId());
@@ -597,9 +626,9 @@ public class AdyenPaymentPluginApi
         TransactionType.REFUND,
         amount,
         currency,
-        PaymentPluginStatus.PENDING,
-        null,
-        null,
+        status,
+        outputDTO.getGatewayError(),
+        outputDTO.getGatewayErrorCode(),
         outputDTO.getFirstPaymentReferenceId(),
         outputDTO.getSecondPaymentReferenceId(),
         DateTime.now(),
@@ -754,6 +783,11 @@ public class AdyenPaymentPluginApi
     }
 
     final boolean resultEvent = isResultEvent(record.getTransactionType(), eventCode);
+    // A refund that Adyen failed after accepting it stays failed: its REFUND notification, if
+    // Adyen sends it again afterwards, does not change it back
+    final boolean failedAfterAcceptance =
+        resultEvent && isRefundFailureEvent(record.getPspErrorCodes());
+    final boolean updatesTransaction = resultEvent && !failedAfterAcceptance;
     final CallContext tempContext =
         new PluginCallContext(
             AdyenActivator.PLUGIN_NAME,
@@ -767,7 +801,7 @@ public class AdyenPaymentPluginApi
               .getPayment(
                   UUID.fromString(record.getKbPaymentId()), false, false, properties, tempContext);
 
-      if (resultEvent) {
+      if (updatesTransaction) {
         ProcessorOutputDTO outputDTO = new ProcessorOutputDTO();
         outputDTO.setPspReferenceCode(notificationItem.getPspReference());
         if (notificationItem.isSuccess()) {
@@ -777,10 +811,17 @@ public class AdyenPaymentPluginApi
         }
         this.adyenDao.updateResponse(
             UUID.fromString(record.getKbPaymentTransactionId()), outputDTO, kbTenantId);
+      } else if (failedAfterAcceptance) {
+        logger.info(
+            "Adyen notification {} for merchantReference {} stored: the refund stays failed after"
+                + " Adyen's {} notification",
+            eventCode,
+            merchantReference,
+            record.getPspErrorCodes());
       } else {
         logger.info(
             "Adyen notification {} for merchantReference {} stored: it is not the result of the {}"
-                + " transaction, which keeps its pspReference and status",
+                + " transaction, which keeps its pspReference",
             eventCode,
             merchantReference,
             record.getTransactionType());
@@ -798,6 +839,10 @@ public class AdyenPaymentPluginApi
             kbTenantId,
             notificationItem.getAdditionalData().get(RECURRING_DATA));
       }
+
+      if (!resultEvent && notificationItem.isSuccess()) {
+        recordInKillBill(eventCode, record, payment, notificationItem, kbTenantId, tempContext);
+      }
     } catch (final Exception e) {
       // Processing the notification again is safe: the updates are repeated and
       // adyen_notifications accepts duplicate rows
@@ -813,10 +858,375 @@ public class AdyenPaymentPluginApi
     // instead of waiting for the Janitor (by default 1 hour later). See #138.
     // Failures are left to the scheduled Janitor: it keeps the payment retry schedule of
     // invoice payments, which an API-initiated refresh would skip.
-    if (resultEvent && notificationItem.isSuccess()) {
+    if (updatesTransaction && notificationItem.isSuccess()) {
       refreshPaymentInKillBill(UUID.fromString(record.getKbPaymentId()), tempContext);
     }
     return notificationAccepted();
+  }
+
+  /**
+   * Records in Kill Bill the notifications that change a payment without being the result of one of
+   * its transactions (#159): the chargeback of a purchase and its reversal, and the failure of a
+   * refund that Adyen had accepted. A notification that Adyen sends again changes nothing more.
+   */
+  private void recordInKillBill(
+      final String eventCode,
+      final AdyenResponsesRecord record,
+      final Payment payment,
+      final NotificationRequestItem notificationItem,
+      final UUID kbTenantId,
+      final CallContext context)
+      throws PaymentApiException, AccountApiException, InvoiceApiException, SQLException {
+    final String transactionType = record.getTransactionType();
+    if (TransactionType.PURCHASE.name().equals(transactionType) && CHARGEBACK.equals(eventCode)) {
+      recordChargeback(record, payment, notificationItem, kbTenantId, context);
+    } else if (TransactionType.PURCHASE.name().equals(transactionType)
+        && CHARGEBACK_REVERSED.equals(eventCode)) {
+      recordChargebackReversal(payment, notificationItem, record, context);
+    } else if (TransactionType.REFUND.name().equals(transactionType)
+        && isRefundFailureEvent(eventCode)) {
+      recordRefundFailure(eventCode, record, payment, notificationItem, kbTenantId, context);
+    }
+  }
+
+  /**
+   * Creates the chargeback for the disputed amount, with the dispute's pspReference as external
+   * key. The notification is ignored when this dispute is already recorded (even if it was
+   * reversed since), and while the payment is charged back: Kill Bill records one chargeback per
+   * payment.
+   */
+  private void recordChargeback(
+      final AdyenResponsesRecord record,
+      final Payment payment,
+      final NotificationRequestItem notificationItem,
+      final UUID kbTenantId,
+      final CallContext context)
+      throws PaymentApiException, AccountApiException, InvoiceApiException {
+    final UUID kbPaymentId = payment.getId();
+    final String disputeReference = notificationItem.getPspReference();
+    if (getLastChargeback(payment, disputeReference) != null) {
+      logger.info(
+          "Adyen notification {} for paymentId='{}': dispute {} is already recorded in Kill Bill",
+          CHARGEBACK,
+          kbPaymentId,
+          disputeReference);
+      return;
+    }
+    if (getActiveChargeback(payment) != null) {
+      logger.info(
+          "Adyen notification {} for paymentId='{}': the payment is already charged back in Kill"
+              + " Bill",
+          CHARGEBACK,
+          kbPaymentId);
+      return;
+    }
+
+    final Account account = getAccount(record, context);
+    final PaymentOptions invoiceOptions =
+        isInvoiceChargeback(kbPaymentId, kbTenantId, context) ? invoicePaymentOptions() : null;
+    // The disputed amount, which can be lower than the payment amount (always present: the
+    // notification was stored above with its amount)
+    final BigDecimal amount = notificationItem.getAmount().getDecimalValue();
+    final Currency currency = Currency.fromCode(notificationItem.getAmount().getCurrency());
+    final DateTime effectiveDate = context.getCreatedDate();
+    final PaymentApi paymentApi = killbillAPI.getPaymentApi();
+    if (invoiceOptions == null) {
+      paymentApi.createChargeback(
+          account, kbPaymentId, amount, currency, effectiveDate, disputeReference, context);
+    } else {
+      paymentApi.createChargebackWithPaymentControl(
+          account,
+          kbPaymentId,
+          amount,
+          currency,
+          effectiveDate,
+          disputeReference,
+          invoiceOptions,
+          context);
+    }
+    logRecorded(CHARGEBACK, kbPaymentId, invoiceOptions);
+  }
+
+  /**
+   * Reverses the chargeback the plugin recorded for the dispute (external key: the dispute's
+   * pspReference). The invoice is updated when the chargeback updated it, whatever the current
+   * invoicePaymentEnabled setting. The notification is ignored when that chargeback is not in
+   * effect: a chargeback recorded another way (for example through the Kill Bill API) may belong
+   * to another dispute, so it is left as it is.
+   */
+  private void recordChargebackReversal(
+      final Payment payment,
+      final NotificationRequestItem notificationItem,
+      final AdyenResponsesRecord record,
+      final CallContext context)
+      throws PaymentApiException, AccountApiException {
+    final UUID kbPaymentId = payment.getId();
+    final String disputeReference = notificationItem.getPspReference();
+    final PaymentTransaction chargeback = getLastChargeback(payment, disputeReference);
+    if (chargeback == null || TransactionStatus.SUCCESS != chargeback.getTransactionStatus()) {
+      logger.info(
+          "Adyen notification {} for paymentId='{}': no chargeback of dispute {} to reverse in"
+              + " Kill Bill",
+          CHARGEBACK_REVERSED,
+          kbPaymentId,
+          disputeReference);
+      return;
+    }
+
+    final Account account = getAccount(record, context);
+    final String chargebackExternalKey = chargeback.getExternalKey();
+    final PaymentOptions invoiceOptions =
+        isRecordedWithInvoice(kbPaymentId, chargebackExternalKey, context)
+            ? invoicePaymentOptions()
+            : null;
+    final DateTime effectiveDate = context.getCreatedDate();
+    final PaymentApi paymentApi = killbillAPI.getPaymentApi();
+    if (invoiceOptions == null) {
+      paymentApi.createChargebackReversal(
+          account, kbPaymentId, effectiveDate, chargebackExternalKey, context);
+    } else {
+      paymentApi.createChargebackReversalWithPaymentControl(
+          account, kbPaymentId, effectiveDate, chargebackExternalKey, invoiceOptions, context);
+    }
+    logRecorded(CHARGEBACK_REVERSED, kbPaymentId, invoiceOptions);
+  }
+
+  private static boolean isRefundFailureEvent(final String eventCode) {
+    return eventCode != null && AdyenDao.REFUND_FAILURE_EVENT_CODES.contains(eventCode);
+  }
+
+  /** Returns the payment's chargeback when it is in effect (not reversed), otherwise null. */
+  private static PaymentTransaction getActiveChargeback(final Payment payment) {
+    final PaymentTransaction lastChargeback =
+        getLastTransaction(payment, TransactionType.CHARGEBACK);
+    return lastChargeback != null
+            && TransactionStatus.SUCCESS == lastChargeback.getTransactionStatus()
+        ? lastChargeback
+        : null;
+  }
+
+  /**
+   * Returns the last CHARGEBACK transaction with the given external key (a chargeback and its
+   * reversal share it), or null.
+   */
+  private static PaymentTransaction getLastChargeback(
+      final Payment payment, final String externalKey) {
+    PaymentTransaction last = null;
+    if (externalKey != null) {
+      for (final PaymentTransaction transaction : payment.getTransactions()) {
+        if (TransactionType.CHARGEBACK == transaction.getTransactionType()
+            && externalKey.equals(transaction.getExternalKey())) {
+          last = transaction;
+        }
+      }
+    }
+    return last;
+  }
+
+  /**
+   * Returns true when the chargeback with the given external key was recorded through Kill Bill's
+   * invoice payment control plugin, so that its reversal updates the invoice too.
+   */
+  private boolean isRecordedWithInvoice(
+      final UUID kbPaymentId, final String chargebackExternalKey, final CallContext context)
+      throws PaymentApiException {
+    final Payment payment =
+        killbillAPI
+            .getPaymentApi()
+            .getPayment(kbPaymentId, false, true, ImmutableList.<PluginProperty>of(), context);
+    if (payment.getPaymentAttempts() == null) {
+      return false;
+    }
+    for (final PaymentAttempt attempt : payment.getPaymentAttempts()) {
+      if (TransactionType.CHARGEBACK == attempt.getTransactionType()
+          && chargebackExternalKey != null
+          && chargebackExternalKey.equals(attempt.getTransactionExternalKey())
+          && attempt.getPluginName() != null
+          && attempt.getPluginName().contains(INVOICE_PAYMENT_CONTROL_PLUGIN)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static PaymentOptions invoicePaymentOptions() {
+    return new PluginPaymentOptions(List.of(INVOICE_PAYMENT_CONTROL_PLUGIN));
+  }
+
+  private Account getAccount(final AdyenResponsesRecord record, final CallContext context)
+      throws AccountApiException {
+    return killbillAPI
+        .getAccountUserApi()
+        .getAccountById(UUID.fromString(record.getKbAccountId()), context);
+  }
+
+  private static void logRecorded(
+      final String eventCode, final UUID kbPaymentId, final PaymentOptions invoiceOptions) {
+    logger.info(
+        "Adyen notification {} for paymentId='{}' recorded in Kill Bill{}",
+        eventCode,
+        kbPaymentId,
+        invoiceOptions == null ? "" : ", with its invoice");
+  }
+
+  /**
+   * Returns true when the chargeback also updates the invoice: invoicePaymentEnabled is set for the
+   * tenant and the payment is linked to an invoice. Otherwise the chargeback is recorded on the
+   * payment only.
+   */
+  private boolean isInvoiceChargeback(
+      final UUID kbPaymentId, final UUID kbTenantId, final CallContext context)
+      throws InvoiceApiException {
+    if (!adyenConfigurationHandler.getConfigurable(kbTenantId).isInvoicePaymentEnabled()) {
+      return false;
+    }
+    try {
+      return killbillAPI.getInvoiceUserApi().getInvoiceByPayment(kbPaymentId, context) != null;
+    } catch (final InvoiceApiException e) {
+      if (e.getCode() == ErrorCode.INVOICE_NOT_FOUND.getCode()) {
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Marks the refund as failed in adyen_responses (keeping its pspReference), then in Kill Bill as
+   * PAYMENT_FAILURE, with the event code and Adyen's reason as gateway error code and message.
+   */
+  private void recordRefundFailure(
+      final String eventCode,
+      final AdyenResponsesRecord record,
+      final Payment payment,
+      final NotificationRequestItem notificationItem,
+      final UUID kbTenantId,
+      final CallContext context)
+      throws PaymentApiException, SQLException {
+    final UUID kbRefundId = UUID.fromString(record.getKbPaymentTransactionId());
+    final PaymentTransaction refund = findTransaction(payment, kbRefundId);
+    if (refund == null) {
+      logger.warn(
+          "Adyen notification {}: refund transactionId='{}' not found in Kill Bill paymentId='{}'",
+          eventCode,
+          kbRefundId,
+          payment.getId());
+      return;
+    }
+
+    final String reason = notificationItem.getReason();
+    adyenDao.updateResponseAsFailed(
+        kbRefundId,
+        eventCode,
+        reason == null || reason.trim().isEmpty() ? null : reason,
+        kbTenantId);
+    if (TransactionStatus.PAYMENT_FAILURE == refund.getTransactionStatus()) {
+      logger.info(
+          "Adyen notification {}: refund transactionId='{}' is already failed in Kill Bill",
+          eventCode,
+          kbRefundId);
+      return;
+    }
+
+    // With the plugin info, Kill Bill reads the failure from getPaymentInfo (a refund still
+    // PENDING is then completed as failed by the on-the-fly Janitor)
+    final Payment paymentWithPluginInfo =
+        killbillAPI
+            .getPaymentApi()
+            .getPayment(payment.getId(), true, false, ImmutableList.<PluginProperty>of(), context);
+    final PaymentTransaction refundWithPluginInfo =
+        findTransaction(paymentWithPluginInfo, kbRefundId);
+    if (refundWithPluginInfo != null
+        && TransactionStatus.PAYMENT_FAILURE != refundWithPluginInfo.getTransactionStatus()) {
+      killbillAPI
+          .getAdminPaymentApi()
+          .fixPaymentTransactionState(
+              paymentWithPluginInfo,
+              refundWithPluginInfo,
+              TransactionStatus.PAYMENT_FAILURE,
+              getLastSuccessPaymentState(paymentWithPluginInfo, kbRefundId),
+              getCurrentPaymentState(paymentWithPluginInfo, kbRefundId),
+              ImmutableList.<PluginProperty>of(),
+              context);
+    }
+    logger.info(
+        "Adyen notification {}: refund transactionId='{}' recorded as failed in Kill Bill",
+        eventCode,
+        kbRefundId);
+  }
+
+  private static PaymentTransaction findTransaction(
+      final Payment payment, final UUID kbTransactionId) {
+    for (final PaymentTransaction transaction : payment.getTransactions()) {
+      if (kbTransactionId.equals(transaction.getId())) {
+        return transaction;
+      }
+    }
+    return null;
+  }
+
+  private static PaymentTransaction getLastTransaction(
+      final Payment payment, final TransactionType transactionType) {
+    PaymentTransaction last = null;
+    for (final PaymentTransaction transaction : payment.getTransactions()) {
+      if (transactionType == transaction.getTransactionType()) {
+        last = transaction;
+      }
+    }
+    return last;
+  }
+
+  /**
+   * Returns the payment state after the refund failure: REFUND_FAILED when the refund is the
+   * payment's last transaction, otherwise the state of the last transaction, which stays the
+   * payment's current state (for example REFUND_PENDING for a newer refund).
+   */
+  private static String getCurrentPaymentState(final Payment payment, final UUID kbRefundId) {
+    final List<PaymentTransaction> transactions = payment.getTransactions();
+    final PaymentTransaction last = transactions.get(transactions.size() - 1);
+    return kbRefundId.equals(last.getId()) ? "REFUND_FAILED" : getState(last);
+  }
+
+  /**
+   * Returns the payment's last successful state without the failed refund: the state of the last
+   * other transaction that Kill Bill counts as successful, that is a successful transaction or any
+   * chargeback (a reversed chargeback leaves CHARGEBACK_FAILED), or null when there is none.
+   */
+  private static String getLastSuccessPaymentState(
+      final Payment payment, final UUID kbTransactionId) {
+    final List<PaymentTransaction> transactions = payment.getTransactions();
+    for (int i = transactions.size() - 1; i >= 0; i--) {
+      final PaymentTransaction transaction = transactions.get(i);
+      if (!kbTransactionId.equals(transaction.getId())
+          && (TransactionStatus.SUCCESS == transaction.getTransactionStatus()
+              || TransactionType.CHARGEBACK == transaction.getTransactionType())) {
+        return getState(transaction);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Returns Kill Bill's payment state for the transaction: its type (AUTH for AUTHORIZE) followed
+   * by SUCCESS, PENDING, FAILED (payment failure) or ERRORED (plugin failure or unknown).
+   */
+  private static String getState(final PaymentTransaction transaction) {
+    final String suffix;
+    switch (transaction.getTransactionStatus()) {
+      case SUCCESS:
+        suffix = "SUCCESS";
+        break;
+      case PENDING:
+        suffix = "PENDING";
+        break;
+      case PAYMENT_FAILURE:
+        suffix = "FAILED";
+        break;
+      default:
+        suffix = "ERRORED";
+        break;
+    }
+    final TransactionType type = transaction.getTransactionType();
+    return (type == TransactionType.AUTHORIZE ? "AUTH" : type.name()) + "_" + suffix;
   }
 
   /**
