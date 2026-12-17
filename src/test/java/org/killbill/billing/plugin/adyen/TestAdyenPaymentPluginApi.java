@@ -17,16 +17,17 @@
 
 package org.killbill.billing.plugin.adyen;
 
-import com.google.common.collect.ImmutableList;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+
 import org.killbill.billing.osgi.api.Healthcheck;
 import org.killbill.billing.payment.api.Payment;
 import org.killbill.billing.payment.api.PaymentApiException;
 import org.killbill.billing.payment.api.PaymentMethodPlugin;
 import org.killbill.billing.payment.api.PaymentTransaction;
+import org.killbill.billing.payment.api.PluginProperty;
 import org.killbill.billing.payment.api.TransactionType;
 import org.killbill.billing.payment.plugin.api.PaymentMethodInfoPlugin;
 import org.killbill.billing.payment.plugin.api.PaymentPluginApiException;
@@ -35,13 +36,15 @@ import org.killbill.billing.payment.plugin.api.PaymentTransactionInfoPlugin;
 import org.killbill.billing.plugin.TestUtils;
 import org.killbill.billing.plugin.adyen.api.AdyenPaymentMethodInfoPlugin;
 import org.killbill.billing.plugin.adyen.api.AdyenPaymentMethodPlugin;
+import org.killbill.billing.plugin.adyen.api.ProcessorOutputDTO;
 import org.killbill.billing.plugin.adyen.core.AdyenHealthcheck;
 import org.killbill.billing.plugin.adyen.dao.gen.tables.records.AdyenPaymentMethodsRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.testng.Assert;
 import org.testng.annotations.Test;
-import org.killbill.billing.payment.api.PluginProperty;
+
+import com.google.common.collect.ImmutableList;
 
 public class TestAdyenPaymentPluginApi extends TestBase {
 
@@ -348,11 +351,110 @@ public class TestAdyenPaymentPluginApi extends TestBase {
         dao.getPaymentMethod(pm4.toString()), kbAccountId), "customer-43 ");
   }
 
+  @Test(groups = "integration")
+  public void testPaymentInfoReturnsPspReferenceAsSecondReference() throws Exception {
+    final UUID kbPaymentId = UUID.randomUUID();
+    final UUID kbTransactionId = UUID.randomUUID();
+    final String sessionId = UUID.randomUUID().toString();
+    addPendingTransaction(kbPaymentId, kbTransactionId, TransactionType.PURCHASE, sessionId);
+    saveResult(kbTransactionId, "PSP0000000000001", PaymentPluginStatus.PROCESSED);
+
+    assertPaymentReferences(kbPaymentId, kbTransactionId, sessionId, "PSP0000000000001");
+  }
+
+  @Test(groups = "integration")
+  public void testPaymentInfoReturnsOwnPspReferenceOfRefund() throws Exception {
+    final UUID kbPaymentId = UUID.randomUUID();
+    final UUID kbPurchaseId = UUID.randomUUID();
+    final UUID kbRefundId = UUID.randomUUID();
+    final String sessionId = UUID.randomUUID().toString();
+    addPendingTransaction(kbPaymentId, kbPurchaseId, TransactionType.PURCHASE, sessionId);
+    saveResult(kbPurchaseId, "PSP0000000000002", PaymentPluginStatus.PROCESSED);
+    addPendingTransaction(kbPaymentId, kbRefundId, TransactionType.REFUND, null);
+    saveResult(kbRefundId, "RFD0000000000002", PaymentPluginStatus.PROCESSED);
+
+    assertPaymentReferences(kbPaymentId, kbPurchaseId, sessionId, "PSP0000000000002");
+    assertPaymentReferences(kbPaymentId, kbRefundId, null, "RFD0000000000002");
+  }
+
+  @Test(groups = "integration")
+  public void testPaymentInfoReturnsPspReferenceOfRefusedPurchase() throws Exception {
+    final UUID kbPaymentId = UUID.randomUUID();
+    final UUID kbTransactionId = UUID.randomUUID();
+    final String sessionId = UUID.randomUUID().toString();
+    addPendingTransaction(kbPaymentId, kbTransactionId, TransactionType.PURCHASE, sessionId);
+    saveResult(kbTransactionId, "PSP0000000000003", PaymentPluginStatus.ERROR);
+
+    assertPaymentReferences(kbPaymentId, kbTransactionId, sessionId, "PSP0000000000003");
+  }
+
+  @Test(groups = "integration")
+  public void testPaymentInfoWithoutPspReference() throws Exception {
+    final UUID kbPaymentId = UUID.randomUUID();
+    final UUID kbTransactionId = UUID.randomUUID();
+    final String sessionId = UUID.randomUUID().toString();
+    addPendingTransaction(kbPaymentId, kbTransactionId, TransactionType.PURCHASE, sessionId);
+
+    assertPaymentReferences(kbPaymentId, kbTransactionId, sessionId, null);
+  }
+
   private void addPaymentMethod(final UUID kbPaymentMethodId, final List<PluginProperty> props)
       throws PaymentPluginApiException {
     adyenPaymentPluginApi.addPaymentMethod(account.getId(), kbPaymentMethodId,
         new AdyenPaymentMethodPlugin(kbPaymentMethodId, kbPaymentMethodId.toString(), true, props),
         true, ImmutableList.of(), context);
+  }
+
+  private void addPendingTransaction(
+          final UUID kbPaymentId,
+          final UUID kbTransactionId,
+          final TransactionType transactionType,
+          final String sessionId)
+          throws Exception {
+    dao.addResponse(
+            account.getId(),
+            kbPaymentId,
+            kbTransactionId,
+            transactionType,
+            new BigDecimal("10"),
+            account.getCurrency(),
+            PaymentPluginStatus.PENDING,
+            sessionId,
+            new ProcessorOutputDTO(),
+            context.getTenantId());
+  }
+
+  /**
+   * Saves the transaction's result the way the plugin does when Adyen's notification arrives.
+   */
+  private void saveResult(
+          final UUID kbTransactionId, final String pspReference, final PaymentPluginStatus status)
+          throws Exception {
+    final ProcessorOutputDTO result = new ProcessorOutputDTO();
+    result.setPspReferenceCode(pspReference);
+    result.setStatus(status);
+    dao.updateResponse(kbTransactionId, result, context.getTenantId());
+  }
+
+  /**
+   * Asserts the references getPaymentInfo returns for the transaction.
+   */
+  private void assertPaymentReferences(
+          final UUID kbPaymentId,
+          final UUID kbTransactionId,
+          final String firstPaymentReferenceId,
+          final String secondPaymentReferenceId)
+          throws Exception {
+    final PaymentTransactionInfoPlugin info =
+            adyenPaymentPluginApi
+                    .getPaymentInfo(account.getId(), kbPaymentId, ImmutableList.of(), context)
+                    .stream()
+                    .filter(i -> kbTransactionId.equals(i.getKbTransactionPaymentId()))
+                    .findFirst()
+                    .orElse(null);
+    Assert.assertNotNull(info, "No payment info for transaction " + kbTransactionId);
+    Assert.assertEquals(info.getFirstPaymentReferenceId(), firstPaymentReferenceId);
+    Assert.assertEquals(info.getSecondPaymentReferenceId(), secondPaymentReferenceId);
   }
 
 }

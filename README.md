@@ -159,6 +159,13 @@ org.killbill.payment.janitor.pending.retries=5m,15m,1h,1d
 
 See the [payment user guide](https://docs.killbill.io/latest/userguide_payment.html) for details.
 
+### Payment references
+
+When a payment is retrieved with its plugin information (`withPluginInfo=true`, or in Kaui), each transaction has two references:
+
+* First payment reference: the checkout session ID for a payment created through `/plugins/adyen-plugin/checkout`, otherwise the PSP reference Adyen returned when the plugin sent the transaction.
+* Second payment reference: the PSP reference of the transaction's result notification (see the table above), including for a refused transaction. It is empty until the notification arrives.
+
 ### Response to Adyen
 
 The HTTP status of the plugin's response tells Adyen whether to send the notification again. Adyen retries a notification that is not accepted for up to 30 days (see [Adyen's webhook troubleshooting](https://docs.adyen.com/development-resources/webhooks/troubleshoot)), so a notification that failed is processed once the problem is fixed:

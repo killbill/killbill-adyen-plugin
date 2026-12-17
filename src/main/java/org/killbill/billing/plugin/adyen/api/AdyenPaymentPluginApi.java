@@ -155,7 +155,7 @@ public class AdyenPaymentPluginApi
                 null,
                 null,
                 record.getSessionId(),
-                null,
+                record.getPspReference(),
                 DateTime.parse(record.getCreatedDate().toString()),
                 DateTime.parse(record.getCreatedDate().toString()),
                 pluginProperty);
