@@ -175,6 +175,37 @@ public class AdyenDao
         });
   }
 
+  /**
+   * Marks the transaction as failed after Adyen reported it failed in a later notification (for
+   * example REFUND_FAILED): its pspReference is kept, and the error code and message are returned
+   * in the plugin's payment information.
+   */
+  public void updateResponseAsFailed(
+      final UUID kbPaymentTransactionId,
+      final String errorCode,
+      @Nullable final String errorMessage,
+      final UUID tenantId)
+      throws SQLException {
+    execute(
+        dataSource.getConnection(),
+        new WithConnectionCallback<AdyenResponsesRecord>() {
+          @Override
+          public AdyenResponsesRecord withConnection(final Connection conn) throws SQLException {
+            DSL.using(conn, dialect, settings)
+                .update(ADYEN_RESPONSES)
+                .set(ADYEN_RESPONSES.TRANSACTION_STATUS, PaymentPluginStatus.ERROR.name())
+                .set(ADYEN_RESPONSES.PSP_ERROR_CODES, errorCode)
+                .set(ADYEN_RESPONSES.REFUSAL_REASON, errorMessage)
+                .where(
+                    ADYEN_RESPONSES.KB_PAYMENT_TRANSACTION_ID.equal(
+                        kbPaymentTransactionId.toString()))
+                .and(ADYEN_RESPONSES.KB_TENANT_ID.equal(tenantId.toString()))
+                .execute();
+            return null;
+          }
+        });
+  }
+
   public AdyenPaymentMethodsRecord getPaymentMethodsByMethodId(final UUID paymentMethodId)
       throws SQLException {
     return execute(
