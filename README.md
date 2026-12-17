@@ -164,7 +164,7 @@ See the [payment user guide](https://docs.killbill.io/latest/userguide_payment.h
 When a payment is retrieved with its plugin information (`withPluginInfo=true`, or in Kaui), each transaction has two references:
 
 * First payment reference: the checkout session ID for a payment created through `/plugins/adyen-plugin/checkout`, otherwise the PSP reference Adyen returned when the plugin sent the transaction.
-* Second payment reference: the PSP reference of the transaction's result notification (see the table above), including for a refused transaction. It is empty until the notification arrives.
+* Second payment reference: the PSP reference from the transaction's result notification. It stays empty until the notification arrives, and for a request that Adyen rejects straight away (`PLUGIN_FAILURE`), which gets no notification.
 
 ### Response to Adyen
 
