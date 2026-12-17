@@ -53,9 +53,6 @@ public class AdyenDao
     extends PluginPaymentDao<
         AdyenResponsesRecord, AdyenResponses, AdyenPaymentMethodsRecord, AdyenPaymentMethods> {
 
-  // Length of the psp_error_codes and refusal_reason columns of adyen_responses
-  private static final int ERROR_COLUMN_LENGTH = 64;
-
   public AdyenDao(final DataSource dataSource) throws SQLException {
     super(ADYEN_RESPONSES, ADYEN_PAYMENT_METHODS, dataSource);
     // Save space in the database
@@ -258,8 +255,8 @@ public class AdyenDao
                               outputDTO.getAdditionalData() != null
                                   ? (asString(outputDTO.getAdditionalData()))
                                   : null,
-                              truncate(outputDTO.getGatewayErrorCode(), ERROR_COLUMN_LENGTH),
-                              truncate(outputDTO.getGatewayError(), ERROR_COLUMN_LENGTH),
+                              outputDTO.getGatewayErrorCode(),
+                              outputDTO.getGatewayError(),
                               toLocalDateTime(DateTime.now()),
                               tenantId.toString())
                           .execute();
@@ -272,11 +269,6 @@ public class AdyenDao
                                   .getDataType()
                                   .convert(dslContext.lastID())));
                     }));
-  }
-
-  /** Cuts the value to the column length, so a long Adyen error message cannot fail the insert. */
-  private static String truncate(final String value, final int maxLength) {
-    return value == null || value.length() <= maxLength ? value : value.substring(0, maxLength);
   }
 
   public AdyenNotificationsRecord addNotification(

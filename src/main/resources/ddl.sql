@@ -48,7 +48,7 @@ create table adyen_responses (
 , psp_reference varchar(64)
 , auth_code varchar(64)
 , result_code varchar(64)
-, refusal_reason varchar(64)
+, refusal_reason text
 , reference varchar(64)
 , psp_error_codes varchar(64)
 , payment_internal_ref varchar(64)

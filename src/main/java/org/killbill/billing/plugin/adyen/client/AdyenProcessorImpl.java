@@ -62,11 +62,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
               input.getRecurringProcessingModel());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
-      e.printStackTrace();
     } catch (ApiException e) {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
-      e.printStackTrace();
       if (isRejectedByAdyen(e)) {
         return rejectedOutput(e);
       }
@@ -95,13 +93,11 @@ public class AdyenProcessorImpl implements GatewayProcessor {
               input.getRecurringProcessingModel());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
-      e.printStackTrace();
       // Without a session the shopper cannot pay: report the failure instead of a pending payment
       return failedOutput(null, "Adyen checkout session not created: " + e.getMessage());
     } catch (ApiException e) {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
-      e.printStackTrace();
       // Whatever the HTTP status, no session reached the shopper, so no payment can follow
       return rejectedOutput(e);
     }
@@ -130,11 +126,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
               input.getPspReference());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
-      e.printStackTrace();
     } catch (ApiException e) {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
-      e.printStackTrace();
       if (isRejectedByAdyen(e)) {
         return rejectedOutput(e);
       }
@@ -183,11 +177,9 @@ public class AdyenProcessorImpl implements GatewayProcessor {
       response = httpClient.reversal(input.getKbTransactionId(), input.getPspReference());
     } catch (IOException e) {
       logger.error("IO Exception{}", e.getMessage(), e);
-      e.printStackTrace();
     } catch (ApiException e) {
 
       logger.error("API Exception {} \n {}", e.getError(), e.getMessage(), e);
-      e.printStackTrace();
       if (isRejectedByAdyen(e)) {
         return rejectedOutput(e);
       }

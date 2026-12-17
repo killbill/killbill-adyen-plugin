@@ -39,6 +39,11 @@ The plugin needs a database and does not create its tables automatically. Before
 * MySQL: run [ddl.sql](src/main/resources/ddl.sql).
 * PostgreSQL: run [ddl-postgresql.sql](src/main/resources/ddl-postgresql.sql) first to create the required domains, then run [ddl.sql](src/main/resources/ddl.sql) to create the tables.
 
+When upgrading an existing installation to 0.12.0, enlarge the `refusal_reason` column of `adyen_responses`, which now keeps Adyen's full error message:
+
+* MySQL: run [V20261217090000__enlarge_adyen_responses_refusal_reason.sql](src/main/resources/migration/V20261217090000__enlarge_adyen_responses_refusal_reason.sql).
+* PostgreSQL: run `alter table adyen_responses alter column refusal_reason type text;`
+
 ## Build
 
 ```
@@ -145,7 +150,7 @@ Payments and refunds are recorded as `PENDING` when they are sent to Adyen, exce
 
 For a checkout session (`/plugins/adyen-plugin/checkout`), any failure to create the session is reported as `PLUGIN_FAILURE`, and the call returns the error: without a session, the shopper cannot pay.
 
-The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses` (the message is cut to 64 characters), and returns them in the plugin's payment information, as for the response to the request.
+The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses`, and returns them in the plugin's payment information, as for the response to the request.
 
 When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 

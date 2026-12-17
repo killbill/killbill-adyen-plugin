@@ -201,8 +201,8 @@ public class TestAdyenRejectedRequests extends TestBase {
   }
 
   @Test(groups = "integration")
-  public void testLongErrorMessageIsStoredTruncated() throws Exception {
-    final String longMessage = Strings.repeat("x", 100);
+  public void testLongErrorMessageIsStoredWhole() throws Exception {
+    final String longMessage = Strings.repeat("x", 1000);
     Mockito.doThrow(apiException(422, "702", longMessage))
         .when(client)
         .reversal(Mockito.any(), Mockito.any());
@@ -218,13 +218,12 @@ public class TestAdyenRejectedRequests extends TestBase {
             ImmutableList.of(),
             context);
 
-    // Kill Bill gets the full message; adyen_responses keeps the first 64 characters
+    // Kill Bill and adyen_responses both keep the full message
     Assert.assertEquals(info.getStatus(), PaymentPluginStatus.CANCELED);
     Assert.assertEquals(info.getGatewayError(), "HTTP 422: " + longMessage);
     final PaymentTransactionInfoPlugin reloaded = reload(kbPaymentId, kbTransactionId);
     Assert.assertEquals(reloaded.getGatewayErrorCode(), "702");
-    Assert.assertEquals(
-        reloaded.getGatewayError(), ("HTTP 422: " + longMessage).substring(0, 64));
+    Assert.assertEquals(reloaded.getGatewayError(), "HTTP 422: " + longMessage);
   }
 
   private UUID addPaymentMethod(final String propertyKey, final String propertyValue)
