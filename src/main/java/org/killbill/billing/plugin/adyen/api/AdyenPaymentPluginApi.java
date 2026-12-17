@@ -991,7 +991,6 @@ public class AdyenPaymentPluginApi
     logRecorded(CHARGEBACK_REVERSED, kbPaymentId, invoiceOptions);
   }
 
-  // List.of does not accept null in contains
   private static boolean isRefundFailureEvent(final String eventCode) {
     return eventCode != null && AdyenDao.REFUND_FAILURE_EVENT_CODES.contains(eventCode);
   }

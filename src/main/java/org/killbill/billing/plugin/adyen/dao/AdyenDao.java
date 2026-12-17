@@ -173,7 +173,6 @@ public class AdyenDao
                 .where(
                     ADYEN_RESPONSES.KB_PAYMENT_TRANSACTION_ID.equal(
                         kbPaymentTransactionId.toString()))
-                .and(ADYEN_RESPONSES.KB_TENANT_ID.equal(tenantId.toString()))
                 // Checked in the same statement, so that a result notification processed at the
                 // same time as a refund failure cannot set the failed refund back
                 .and(
@@ -181,6 +180,7 @@ public class AdyenDao
                         .PSP_ERROR_CODES
                         .isNull()
                         .or(ADYEN_RESPONSES.PSP_ERROR_CODES.notIn(REFUND_FAILURE_EVENT_CODES)))
+                .and(ADYEN_RESPONSES.KB_TENANT_ID.equal(tenantId.toString()))
                 .execute();
             return null;
           }
