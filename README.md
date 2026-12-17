@@ -181,6 +181,14 @@ org.killbill.payment.janitor.pending.retries=5m,15m,1h,1d
 
 See the [payment user guide](https://docs.killbill.io/latest/userguide_payment.html) for details.
 
+
+### Payment references
+
+When a payment is retrieved with its plugin information (`withPluginInfo=true`, or in Kaui), each transaction has two references:
+
+* First payment reference: the checkout session ID for a payment created through `/plugins/adyen-plugin/checkout`, otherwise the PSP reference Adyen returned when the plugin sent the transaction.
+* Second payment reference: the PSP reference from the transaction's result notification. It stays empty until the notification arrives, and for a request that Adyen rejects straight away (`PLUGIN_FAILURE`), which gets no notification.
+
 ### Chargebacks and late refund failures
 
 The plugin records these notifications in Kill Bill when Adyen sends them with `success` set to `true`:
@@ -192,6 +200,7 @@ The plugin records these notifications in Kill Bill when Adyen sends them with `
 | `REFUND_FAILED` or `REFUNDED_REVERSED`, for a refund | The refund becomes `PAYMENT_FAILURE`, with the event code as gateway error code and Adyen's `reason` as gateway error message. The payment keeps the state of a newer transaction, if any. In `adyen_responses`, the refund keeps its `psp_reference`, its `transaction_status` becomes `ERROR`, and the event code and reason are kept in `psp_error_codes` and `refusal_reason`. The invoice is not changed. |
 
 Kill Bill records one chargeback per payment: a `CHARGEBACK` is ignored while the payment is charged back, and `SECOND_CHARGEBACK` and `NOTIFICATION_OF_CHARGEBACK` are only stored. A notification that Adyen sends again changes nothing more: a dispute already recorded is not recorded again, even after its reversal, and a refund failed by `REFUND_FAILED` or `REFUNDED_REVERSED` stays failed if Adyen sends its `REFUND` notification again. If Kill Bill cannot record the change, the plugin answers with HTTP `500`, so that Adyen sends the notification again.
+
 
 ### Response to Adyen
 

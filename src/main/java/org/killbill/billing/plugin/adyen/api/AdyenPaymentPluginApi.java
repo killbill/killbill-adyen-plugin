@@ -170,7 +170,7 @@ public class AdyenPaymentPluginApi
                 record.getRefusalReason(),
                 record.getPspErrorCodes(),
                 record.getSessionId(),
-                null,
+                record.getPspReference(),
                 DateTime.parse(record.getCreatedDate().toString()),
                 DateTime.parse(record.getCreatedDate().toString()),
                 pluginProperty);
