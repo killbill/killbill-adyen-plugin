@@ -104,12 +104,8 @@ public class AdyenPaymentPluginApi
           TransactionType.PURCHASE.name(), NotificationRequestItem.EVENT_CODE_AUTHORISATION,
           TransactionType.REFUND.name(), NotificationRequestItem.EVENT_CODE_REFUND,
           TransactionType.VOID.name(), NotificationRequestItem.EVENT_CODE_CANCEL_OR_REFUND);
-  // Notifications that are not a transaction's result but are recorded in Kill Bill (#159): a
-  // chargeback of a purchase and its reversal, and a refund that fails after Adyen accepted it
-  // (see AdyenDao.REFUND_FAILURE_EVENT_CODES)
   private static final String CHARGEBACK = "CHARGEBACK";
   private static final String CHARGEBACK_REVERSED = "CHARGEBACK_REVERSED";
-  // Kill Bill's invoice payment control plugin: a chargeback made with it also updates the invoice
   private static final String INVOICE_PAYMENT_CONTROL_PLUGIN =
       "__INVOICE_PAYMENT_CONTROL_PLUGIN__";
   public static final String ENABLE_RECURRING = "enableRecurring";
