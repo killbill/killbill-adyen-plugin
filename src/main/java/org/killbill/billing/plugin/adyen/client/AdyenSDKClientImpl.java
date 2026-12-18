@@ -42,9 +42,12 @@ import java.math.BigDecimal;
 import java.util.Properties;
 import org.killbill.billing.catalog.api.Currency;
 import org.killbill.billing.plugin.adyen.core.AdyenConfigProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class AdyenSDKClientImpl implements AdyenSDKClient {
 
+  private static final Logger logger = LoggerFactory.getLogger(AdyenSDKClientImpl.class);
   private static final String PLUGIN_VERSION =
       readPluginVersion(
           "/META-INF/maven/org.kill-bill.billing.plugin.java/adyen-plugin/pom.properties");
@@ -146,12 +149,18 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
     try (InputStream pomProperties =
         AdyenSDKClientImpl.class.getResourceAsStream(pomPropertiesPath)) {
       if (pomProperties == null) {
+        logger.warn(
+            "{} not found: applicationInfo is sent without the plugin version", pomPropertiesPath);
         return null;
       }
       final Properties properties = new Properties();
       properties.load(pomProperties);
       return properties.getProperty("version");
     } catch (final IOException e) {
+      logger.warn(
+          "{} not readable: applicationInfo is sent without the plugin version",
+          pomPropertiesPath,
+          e);
       return null;
     }
   }
