@@ -19,6 +19,7 @@ package org.killbill.billing.plugin.adyen.client;
 import com.adyen.Client;
 import com.adyen.enums.Environment;
 import com.adyen.model.Amount;
+import com.adyen.model.applicationinfo.ApplicationInfo;
 import com.adyen.model.checkout.CreateCheckoutSessionRequest;
 import com.adyen.model.checkout.DefaultPaymentMethodDetails;
 import com.adyen.model.checkout.PaymentsRequest;
@@ -220,6 +221,26 @@ public class TestAdyenSDKClientImpl {
       throw new SkipException(
           AdyenConfigProperties.ADYEN_RECURRING_PROCESSING_MODEL + " is set in the environment");
     }
+  }
+
+  @Test(groups = "fast")
+  public void testRequestsCarryTheApplicationInfo() {
+    final AdyenConfigProperties config = recurringConfigProperties(null);
+    assertApplicationInfo(purchaseRequest(config).getApplicationInfo());
+    assertApplicationInfo(sessionRequest(config, false).getApplicationInfo());
+  }
+
+  private static void assertApplicationInfo(final ApplicationInfo applicationInfo) {
+    Assert.assertEquals(applicationInfo.getExternalPlatform().getName(), "Aviate");
+    Assert.assertEquals(
+        applicationInfo.getMerchantApplication().getName(), "Kill_Bill_Adyen_Plugin");
+    Assert.assertEquals(applicationInfo.getMerchantApplication().getVersion(), "0.0.0-TEST");
+    Assert.assertNotNull(applicationInfo.getAdyenLibrary());
+  }
+
+  @Test(groups = "fast")
+  public void testPluginVersionWithoutPomProperties() {
+    Assert.assertNull(AdyenSDKClientImpl.readPluginVersion("/missing/pom.properties"));
   }
 
   private static PaymentsRequest purchaseRequest(final AdyenConfigProperties config) {
