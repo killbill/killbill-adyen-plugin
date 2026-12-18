@@ -45,7 +45,9 @@ import org.killbill.billing.plugin.adyen.core.AdyenConfigProperties;
 
 public final class AdyenSDKClientImpl implements AdyenSDKClient {
 
-  private static final String PLUGIN_VERSION = readPluginVersion();
+  private static final String PLUGIN_VERSION =
+      readPluginVersion(
+          "/META-INF/maven/org.kill-bill.billing.plugin.java/adyen-plugin/pom.properties");
 
   private final AdyenConfigProperties adyenConfigProperties;
   private final Checkout checkout;
@@ -140,10 +142,9 @@ public final class AdyenSDKClientImpl implements AdyenSDKClient {
     return applicationInfo;
   }
 
-  private static String readPluginVersion() {
+  static String readPluginVersion(final String pomPropertiesPath) {
     try (InputStream pomProperties =
-        AdyenSDKClientImpl.class.getResourceAsStream(
-            "/META-INF/maven/org.kill-bill.billing.plugin.java/adyen-plugin/pom.properties")) {
+        AdyenSDKClientImpl.class.getResourceAsStream(pomPropertiesPath)) {
       if (pomProperties == null) {
         return null;
       }

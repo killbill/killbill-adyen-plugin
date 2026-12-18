@@ -234,7 +234,13 @@ public class TestAdyenSDKClientImpl {
     Assert.assertEquals(applicationInfo.getExternalPlatform().getName(), "Aviate");
     Assert.assertEquals(
         applicationInfo.getMerchantApplication().getName(), "Kill_Bill_Adyen_Plugin");
+    Assert.assertEquals(applicationInfo.getMerchantApplication().getVersion(), "0.0.0-TEST");
     Assert.assertNotNull(applicationInfo.getAdyenLibrary());
+  }
+
+  @Test(groups = "fast")
+  public void testPluginVersionWithoutPomProperties() {
+    Assert.assertNull(AdyenSDKClientImpl.readPluginVersion("/missing/pom.properties"));
   }
 
   private static PaymentsRequest purchaseRequest(final AdyenConfigProperties config) {
