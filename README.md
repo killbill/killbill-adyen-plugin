@@ -27,14 +27,13 @@ Version `0.8.0` of the plugin uses Adyen classic integration while version `0.9.
 
 In 0.11.x, the Java EE `javax` namespace is replaced by the `jakarta` namespace.
 
-**Breaking change in 0.12.0:** `/plugins/adyen-plugin/checkout` now takes the `amount` in the account currency (e.g. `20.00` for CHF 20.00), like all Kill Bill APIs. Earlier versions documented it in minor units (e.g. `2000` for CHF 20.00); if your integration sends minor units, update it before upgrading, otherwise payments are charged 100 times the intended amount (1000 times for currencies with 3 decimals, such as KWD). Amounts with a scale other than 2 (e.g. `10` or `10.5`) are now also converted correctly for purchases and refunds.
+## Upgrading to 0.12.0
 
-**Change in 0.12.0:** payments with a stored token are sent to Adyen with `recurringProcessingModel=Subscription` by default (earlier versions always sent `CardOnFile`), and new tokens are stored for the same model. To keep the previous behaviour, set `org.killbill.billing.plugin.adyen.recurringProcessingModel=CardOnFile` (see the configuration below).
-
-**Change in 0.12.0:** a payment, refund or void that Adyen refuses (HTTP 4xx, for example an invalid API key, an invalid field or a missing token), or that could not be sent, is now recorded as `PLUGIN_FAILURE` with Adyen's error code and message. Earlier versions recorded it as `PENDING`, where it stayed, as no notification follows a refused request. A checkout session that cannot be created now makes `/plugins/adyen-plugin/checkout` return the error. See [Payment status after an Adyen notification](#payment-status-after-an-adyen-notification). Existing databases need the `refusal_reason` column enlarged (see [Requirements](#requirements)).
-
-**Change in 0.12.0:** Adyen chargebacks are recorded in Kill Bill again, as before the Adyen Checkout rewrite (0.9.0): a `CHARGEBACK` notification creates a chargeback on the payment, `CHARGEBACK_REVERSED` reverses it, and `REFUND_FAILED` / `REFUNDED_REVERSED` mark the refund as failed. By default a chargeback does not change the invoice; set `invoicePaymentEnabled=true` to update it too (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)).
-
+* **Breaking change:** `/plugins/adyen-plugin/checkout` takes the `amount` in the account currency (for example `20.00` for CHF 20.00), like all Kill Bill APIs. Earlier versions documented it in minor units: an integration that still sends minor units is charged 100 times the intended amount (1000 times for currencies with 3 decimals, such as KWD).
+* Payments with a stored token are sent with `recurringProcessingModel=Subscription` by default (earlier versions always sent `CardOnFile`), and new tokens are stored for the same model. To keep the previous behaviour, set `recurringProcessingModel` to `CardOnFile` (see [Configuration](#configuration)).
+* A payment, refund or void that Adyen refuses with an HTTP 4xx error (for example an invalid API key) is recorded as `PLUGIN_FAILURE` with Adyen's error, instead of staying `PENDING` (see [Payment status after an Adyen notification](#payment-status-after-an-adyen-notification)).
+* Chargebacks, chargeback reversals and late refund failures are recorded in Kill Bill again (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)).
+* The `refusal_reason` column of `adyen_responses` must be enlarged (see [Requirements](#requirements)).
 
 ## Requirements
 
@@ -71,7 +70,6 @@ In order to use the plugin, Adyen credentials are required. You can create a tes
 3. Generate API key as explained [here](https://docs.adyen.com/development-resources/api-credentials#generate-api-key). Save the key for future reference.
 4. Create a new webhook as explained [here](https://docs.adyen.com/development-resources/webhooks#set-up-notifications-in-your-customer-area). This includes the following steps:
     * Generate an HMAC key and store it for future use. 
-    * Configure a username/password in the "Basic Authentication" section and store it for future use. 
     * Configure the server URL (This is the URL where the plugin receives notifications. Typically this should be `http://<KillBill_URL>/plugins/adyen-plugin/notification`)
 
 
@@ -99,16 +97,16 @@ org.killbill.billing.plugin.adyen.username=xxx ' \
 ```
 
 Where:
-* apiKey: API Key generated at step 3
-* returnUrl: URL the shopper is sent back to after the Drop-in payment (passed to Adyen's `/sessions` as `returnUrl`). This is your application's URL, not the notification URL
-* merchantAccount: Merchant account created at step 2
-* hcmaKey: HMAC Key generated at step 4a
-* captureDelayHours: desired capture delay in hours after authorisation, between 0 and 168
+* apiKey: required. API Key generated at step 3
+* returnUrl: required. URL the shopper is sent back to after the Drop-in payment (passed to Adyen's `/sessions` as `returnUrl`). This is your application's URL, not the notification URL
+* merchantAccount: required. Merchant account created at step 2
+* hcmaKey: required. HMAC Key generated at step 4
+* captureDelayHours: required. Desired capture delay in hours after authorisation, between 0 and 168
 * enviroment (spelled this way in the property name): environment to use. Possible values are `TEST`/`LIVE`. The default value is `TEST`
 * liveEndpointUrlPrefix: required when `enviroment=LIVE`, ignored for `TEST`. Your merchant-specific live endpoint prefix, shown in the Adyen Customer Area under **Developers** > **API URLs** (for example `1797a841fbb37ca7-AdyenDemo`, without `https://` or `-checkout-live.adyenpayments.com`). It can also be set with the `ADYEN_LIVE_ENDPOINT_URL_PREFIX` environment variable. The plugin then calls `https://<prefix>-checkout-live.adyenpayments.com/checkout`. If it is missing, a warning naming the tenant is logged when the configuration is loaded or uploaded, and LIVE calls fail with an error asking for it
 * recurringProcessingModel: optional. The Adyen `recurringProcessingModel` sent when a payment method is stored (with `shopperInteraction=Ecommerce`, as the shopper is present) and for later payments with the stored token (with `shopperInteraction=ContAuth`, as Kill Bill starts them without the shopper). Possible values are `Subscription` (payments on a fixed schedule, for a fixed or variable amount, such as invoices charged on each billing cycle), `UnscheduledCardOnFile` (payments on a non-fixed schedule, such as automatic top-ups) and `CardOnFile` (payments started by the shopper with the stored details). The default value is `Subscription`. It can also be set with the `ADYEN_RECURRING_PROCESSING_MODEL` environment variable, and overridden for a single payment (see [Recurring processing model of a single payment](#recurring-processing-model-of-a-single-payment)). An unsupported value is logged as a warning naming the tenant when the configuration is loaded or uploaded, and storing a payment method or paying with a stored token then fails with an error listing the supported values
 * invoicePaymentEnabled: optional, `false` by default. Decides whether an Adyen chargeback recorded in Kill Bill (see [Chargebacks and late refund failures](#chargebacks-and-late-refund-failures)) also updates the invoice. With `false`, the chargeback is recorded on the payment only, and the invoice stays as it is. With `true`, a chargeback of a payment linked to an invoice also updates the invoice (it gets a `CHARGED_BACK` invoice payment, and the disputed amount is due again); a payment not linked to an invoice gets the chargeback on the payment only. It can also be set with the `ADYEN_INVOICE_PAYMENT_ENABLED` environment variable
-* username / password: a Kill Bill user login (for example `admin` / `password`). The `/checkout` servlet uses these to authenticate against Kill Bill when it creates the first payment. They are not the webhook Basic Authentication credentials from step 4b; the plugin does not check those
+* username / password: required for `/checkout`. A Kill Bill user login (for example `admin` / `password`). The `/checkout` servlet uses these to authenticate against Kill Bill when it creates the first payment. They are not webhook credentials
 
 For the LIVE environment, set `enviroment` to `LIVE`, use your LIVE API key, merchant account and HMAC key, and add the live endpoint URL prefix:
 
@@ -145,7 +143,7 @@ The override only applies to payments made through one of these API calls. Invoi
 
 ## Payment status after an Adyen notification
 
-Payments and refunds are recorded as `PENDING` when they are sent to Adyen, except when Adyen refuses the request:
+Payments, refunds and voids are recorded as `PENDING` when they are sent to Adyen, except when Adyen refuses the request:
 
 | Adyen's answer to the request | Status in Kill Bill |
 | --- | --- |
@@ -155,7 +153,7 @@ Payments and refunds are recorded as `PENDING` when they are sent to Adyen, exce
 
 For a checkout session (`/plugins/adyen-plugin/checkout`), any failure to create the session is reported as `PLUGIN_FAILURE`, and the call returns the error: without a session, the shopper cannot pay.
 
-The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses`, and returns them in the plugin's payment information, as for the response to the request.
+The plugin also keeps Adyen's error code and message of a refused request in the `psp_error_codes` and `refusal_reason` columns of `adyen_responses`, and returns them in the plugin's payment information.
 
 When Adyen's notification arrives (for example `AUTHORISATION` or `REFUND`), the plugin:
 
@@ -237,7 +235,7 @@ Since Adyen uses webhooks, the plugin's notification URL (`/plugins/adyen-plugin
     * Specify `https://<your-dev-domain>/plugins/adyen-plugin/notification` as the webhook server URL in Adyen. The URL must include the `/plugins/adyen-plugin/notification` path: with the ngrok domain alone, Adyen's notifications reach Kill Bill's API instead of the plugin and are refused with `401 Unauthorized`.
     * While ngrok is running, the notifications sent by Adyen and the responses of Kill Bill can be viewed at [http://localhost:4040](http://localhost:4040). Any notification can also be replayed from there.
 
-### Testing
+### Test steps
 1. Build, install and configure the plugin as explained above. Note that either your AWS URL or ngrok URL needs to be specified as the webhook server URL in Adyen.
 2. Test the application using the [Kill Bill Adyen Demo](https://github.com/killbill/killbill-adyen-demo) as explained [here](https://github.com/killbill/killbill-adyen-demo/#test).
 3. Verify that a new account is created in Kill Bill with a payment in `PENDING` status.
@@ -256,7 +254,7 @@ curl \
 
 ## Plugin Internals
 
-This plugin implementation uses [Adyen Web Drop-in](https://docs.adyen.com/online-payments/web-drop-in). It creates the first payment via a servlet using the `/sessions` endpoint as explained [here](https://docs.adyen.com/online-payments/web-drop-in#create-payment-session). If the payment is recurring, it stores the token generated by Adyen so that it can be used multiples times on `/payments` as explained [here](https://docs.adyen.com/online-payments/tokenization/create-and-use-tokens#pay-one-off). After generating the session, the component (UI Drop-in) can be used to send the payment. Adyen will process the received payment and inform the plugin/killbill the result of said payment via a notification. The notification URL needs to be configured in Adyen as explained above.
+The plugin uses [Adyen Web Drop-in](https://docs.adyen.com/online-payments/web-drop-in). `/plugins/adyen-plugin/checkout` creates the first payment with Adyen's [`/sessions`](https://docs.adyen.com/online-payments/web-drop-in#create-payment-session) endpoint, and the Drop-in sends the payment to Adyen. Adyen reports the result in a notification. For a recurring payment method, the plugin stores the token Adyen returns, and later payments use it with Adyen's [`/payments`](https://docs.adyen.com/online-payments/tokenization/create-and-use-tokens#pay-one-off) endpoint.
 
 ## Integration
 
@@ -264,7 +262,7 @@ The following steps need to be followed in order to use the Adyen plugin:
 
 1. Ensure that the plugin is installed and configured as explained above.
 
-2. [Create](https://killbill.github.io/slate/?shell#account-create-an-account) a Kill Bill account and save the `accountId` for further use.
+2. [Create](https://apidocs.killbill.io/account#create-an-account) a Kill Bill account and save the `accountId` for further use.
 
 3. Create a Kill Bill Payment Method. Specify a `PluginProperty` corresponding to `enableRecurring` if this is going to be a recurring payment (the default value of this property is `false`). Add the `isDefault=true` query parameter if Kill Bill should use this payment method to pay invoices automatically:
 
@@ -280,19 +278,19 @@ curl -v \
     -H "X-Killbill-Reason: demo" \
     -H "X-Killbill-Comment: demo" \
     -d '{
-  			"accountId": "8785164f-b5d7-4da1-9495-33f5105e8d80",
-  			"pluginName": "adyen-plugin",
-  			"pluginInfo": {
-    			"properties": [
-      				{
-        				"key": "enableRecurring",
-        				"value": "true",
-        				"isUpdatable": false
-      				}
-    			]
-  			}
-		}' \
-    	"http://127.0.0.1:8080/1.0/kb/accounts/8785164f-b5d7-4da1-9495-33f5105e8d80/paymentMethods?isDefault=true" 
+          "accountId": "8785164f-b5d7-4da1-9495-33f5105e8d80",
+          "pluginName": "adyen-plugin",
+          "pluginInfo": {
+            "properties": [
+              {
+                "key": "enableRecurring",
+                "value": "true",
+                "isUpdatable": false
+              }
+            ]
+          }
+        }' \
+    "http://127.0.0.1:8080/1.0/kb/accounts/8785164f-b5d7-4da1-9495-33f5105e8d80/paymentMethods?isDefault=true"
 ```
 4. Call `/plugins/adyen-plugin/checkout` to generate a session and create the first payment. Specify the `amount` in the account currency, as for any Kill Bill payment (e.g. `20` or `20.00` for CHF 20.00). The plugin converts it to the [minor units](https://docs.adyen.com/development-resources/currency-codes) Adyen expects:
 
