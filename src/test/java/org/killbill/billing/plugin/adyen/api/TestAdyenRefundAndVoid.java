@@ -53,8 +53,8 @@ public class TestAdyenRefundAndVoid extends TestBase {
   public void testSecondRefund() throws Exception {
     final UUID kbPaymentId = UUID.randomUUID();
     addPurchase(kbPaymentId, PaymentPluginStatus.PROCESSED, PURCHASE_PSP_REFERENCE);
+    addProcessedRefund(kbPaymentId);
 
-    Assert.assertEquals(refund(kbPaymentId).getStatus(), PaymentPluginStatus.PENDING);
     Assert.assertEquals(refund(kbPaymentId).getStatus(), PaymentPluginStatus.PENDING);
 
     Mockito.verify(client, Mockito.times(2))
@@ -65,7 +65,7 @@ public class TestAdyenRefundAndVoid extends TestBase {
   public void testVoidAfterRefund() throws Exception {
     final UUID kbPaymentId = UUID.randomUUID();
     addPurchase(kbPaymentId, PaymentPluginStatus.PROCESSED, PURCHASE_PSP_REFERENCE);
-    refund(kbPaymentId);
+    addProcessedRefund(kbPaymentId);
 
     final PaymentTransactionInfoPlugin info =
         api.voidPayment(
@@ -107,6 +107,19 @@ public class TestAdyenRefundAndVoid extends TestBase {
         null,
         new ProcessorOutputDTO(),
         context.getTenantId());
+    applyNotification(kbTransactionId, status, pspReference);
+  }
+
+  private void addProcessedRefund(final UUID kbPaymentId) throws Exception {
+    applyNotification(
+        refund(kbPaymentId).getKbTransactionPaymentId(),
+        PaymentPluginStatus.PROCESSED,
+        "REFUND_PSP_REFERENCE");
+  }
+
+  private void applyNotification(
+      final UUID kbTransactionId, final PaymentPluginStatus status, final String pspReference)
+      throws Exception {
     final ProcessorOutputDTO notification = new ProcessorOutputDTO();
     notification.setPspReferenceCode(pspReference);
     notification.setStatus(status);
